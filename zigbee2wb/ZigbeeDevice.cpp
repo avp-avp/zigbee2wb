@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <locale>
 #include <sstream>
 
@@ -123,6 +124,48 @@ bool CZigbeeDevice::createControl(const string &name)
 	return true;
 }
 
+static string ExpandDecimalExponent(const string &value)
+{
+	const size_t exponent = value.find('e');
+	if (exponent == string::npos)
+		return value;
+
+	const string sign = value[0] == '-' ? "-" : "";
+	string digits = value.substr(sign.size(), exponent - sign.size());
+	const size_t point = digits.find('.');
+	int decimalPosition = static_cast<int>(point == string::npos ? digits.size() : point);
+	decimalPosition += stoi(value.substr(exponent + 1));
+	if (point != string::npos)
+		digits.erase(point, 1);
+
+	if (decimalPosition <= 0)
+		return sign + "0." + string(-decimalPosition, '0') + digits;
+	if (static_cast<size_t>(decimalPosition) >= digits.size())
+		return sign + digits + string(decimalPosition - digits.size(), '0');
+
+	digits.insert(decimalPosition, 1, '.');
+	return sign + digits;
+}
+
+static string FormatEnergy(double number, const string &fallback)
+{
+	ostringstream formatted;
+	formatted.imbue(locale::classic());
+	// Use the fewest significant digits that still reproduce the input double.
+	for (int digits = 1; digits <= numeric_limits<double>::max_digits10; ++digits) {
+		formatted.str("");
+		formatted << setprecision(digits) << number;
+
+		const string candidate = formatted.str();
+		istringstream parsed(candidate);
+		parsed.imbue(locale::classic());
+		double roundTrip;
+		if (parsed >> roundTrip && roundTrip == number)
+			return ExpandDecimalExponent(candidate);
+	}
+	return fallback;
+}
+
 string CZigbeeDevice::toWb(const string &control, const Json::Value &json) const
 {
 	const string value = JsonString(json);
@@ -131,10 +174,14 @@ string CZigbeeDevice::toWb(const string &control, const Json::Value &json) const
 	if (rule && rule->valueMap.toWb(value, result))
 		return result;
 
-	const int decimals = m_WbDevice.findControl(control)->decimals;
+	const CWbControl &target = *m_WbDevice.findControl(control);
+	const int decimals = target.decimals;
 	CUnitScales::const_iterator scale = m_UnitScales.find(control);
-	if (decimals < 0 && scale == m_UnitScales.end())
+	if (decimals < 0 && scale == m_UnitScales.end()) {
+		if (target.type == CWBControl::Generic && target.units == "kWh" && json.type() == Json::realValue)
+			return FormatEnergy(json.asDouble(), value);
 		return value;
+	}
 
 	double number;
 	if (json.isNumeric()) {
