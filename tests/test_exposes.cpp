@@ -66,8 +66,8 @@ TEST_CASE("enum values are collected") {
 		"[{\"type\":\"enum\",\"property\":\"action\",\"access\":1,\"values\":[\"single\",\"double\"]}]");
 
 	REQUIRE(exposes["action"].values.size() == 2);
-	CHECK(exposes["action"].values[0] == "single");
-	CHECK(exposes["action"].values[1] == "double");
+	CHECK(exposes["action"].values[0].asString() == "single");
+	CHECK(exposes["action"].values[1].asString() == "double");
 }
 
 TEST_CASE("boolean on/off payloads are kept as text") {

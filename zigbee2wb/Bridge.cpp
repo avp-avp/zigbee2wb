@@ -221,7 +221,7 @@ void CBridge::onControlCommand(const string &wbDevice, const string &control, co
 
 	string request;
 	if (!i->second->buildSetPayload(control, payload, request)) {
-		m_Log->Printf(3, "Command for unknown or read-only control %s/%s", wbDevice.c_str(), control.c_str());
+		m_Log->Printf(3, "Rejected command for control %s/%s", wbDevice.c_str(), control.c_str());
 		return;
 	}
 

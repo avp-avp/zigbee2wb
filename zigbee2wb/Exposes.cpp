@@ -39,8 +39,11 @@ static void AddExpose(const Json::Value &json, CExposeMap &result)
 
 	const Json::Value &values = json["values"];
 	if (values.isArray()) {
-		for (Json::ArrayIndex i = 0; i < values.size(); i++)
-			expose.values.push_back(JsonString(values[i]));
+		for (Json::ArrayIndex i = 0; i < values.size(); i++) {
+			const Json::Value &value = values[i];
+			if (value.isString() || value.isNumeric())
+				expose.values.push_back(value);
+		}
 	}
 
 	result[expose.name] = expose;

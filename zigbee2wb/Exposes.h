@@ -16,7 +16,7 @@ struct CExpose
 	double valueStep;          // 0 when there is no positive step
 	string valueOn, valueOff;   // binary only, as text
 	Json::Value jsonOn, jsonOff;   // binary only, as announced ("ON" or true)
-	string_vector values;       // enum only
+	vector<Json::Value> values;  // enum options in their announced JSON types
 
 	CExpose();
 	bool isSettable() const { return (access & AccessSet) != 0; }
