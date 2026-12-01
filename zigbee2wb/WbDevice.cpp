@@ -86,7 +86,7 @@ static Json::Value Title(const string &text)
 	return title;
 }
 
-void CWbDevice::describe(CMqttMessages &messages)
+void CWbDevice::describeDevice(CMqttMessages &messages) const
 {
 	string base = "/devices/" + m_Id;
 
@@ -97,6 +97,11 @@ void CWbDevice::describe(CMqttMessages &messages)
 	// Subtopics duplicate the JSON for software that follows the old conventions.
 	messages.push_back(CMqttMessage(base + "/meta/name", m_Title, true));
 	messages.push_back(CMqttMessage(base + "/meta/driver", m_Driver, true));
+}
+
+void CWbDevice::describe(CMqttMessages &messages)
+{
+	describeDevice(messages);
 
 	for_each(CControls, m_Controls, i) {
 		CWbControl &control = i->second;
@@ -113,7 +118,7 @@ void CWbDevice::describe(CMqttMessages &messages)
 		if (control.hasMax) meta["max"] = JsonNumber(control.max);
 		if (control.precision > 0) meta["precision"] = JsonNumber(control.precision);
 		for (const auto &option : control.enumValues)
-			meta["enum"][option.first] = Title(JsonString(option.second));
+			meta["enum"][option.first] = Title(option.second.title);
 
 		messages.push_back(CMqttMessage(topic + "/meta", ToJson(meta), true));
 		messages.push_back(CMqttMessage(topic + "/meta/type", type, true));

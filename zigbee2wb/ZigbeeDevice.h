@@ -23,9 +23,10 @@ public:
 
 	// name is the zigbee2mqtt friendly name; modelTemplate may be NULL.
 	// Controls for the values a device reports are not created here: each one
-	// appears when the value is reported for the first time.
+	// appears when the value is reported for the first time. Groups can expose
+	// writable controls immediately, even before Zigbee2MQTT reports state.
 	CZigbeeDevice(const string &name, const CExposeMap &exposes,
-		const CModelTemplate *modelTemplate, const string_vector &actionFields);
+		const CModelTemplate *modelTemplate, const string_vector &actionFields, bool isGroup = false);
 
 	const string &name() const { return m_Name; }
 	CWbDevice &wbDevice() { return m_WbDevice; }

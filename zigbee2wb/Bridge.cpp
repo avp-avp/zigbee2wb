@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <exception>
 
@@ -51,7 +52,7 @@ void CBridge::onConnect()
 	subscribeToZigbee();
 }
 
-// zigbee2mqtt keeps bridge/devices, bridge/info and bridge/state retained, so
+// zigbee2mqtt keeps its device and group lists and bridge state retained, so
 // (re)subscribing makes the broker send them again.
 void CBridge::subscribeToZigbee()
 {
@@ -99,11 +100,11 @@ void CBridge::dispatch(const string &topic, const string &payload, bool retained
 	case CTopic::BridgeLogging:  onBridgeLogging(payload); break;
 	case CTopic::BridgeInfo:     onBridgeInfo(payload); break;
 	case CTopic::BridgeDevices:  onBridgeDevices(payload); break;
-	case CTopic::DeviceState:    onDeviceState(parsed.device, payload); break;
+	case CTopic::BridgeGroups:   onBridgeGroups(payload); break;
+	case CTopic::DeviceState:    onDeviceState(parsed.device, payload, retained); break;
 	case CTopic::ControlCommand: onControlCommand(parsed.device, parsed.control, payload, retained); break;
 	case CTopic::DeviceDriver:
 	case CTopic::DeviceMeta:     trackDriver(parsed, payload); break;
-	case CTopic::BridgeGroups:   // groups are not supported
 	case CTopic::Unknown:
 		break;
 	}
@@ -130,14 +131,59 @@ void CBridge::onBridgeLogging(const string &payload)
 	}
 }
 
+static string_map ReadHomeAssistantTitles(const Json::Value &entities)
+{
+	string_map titles;
+	if (!entities.isObject())
+		return titles;
+
+	for (auto entity = entities.begin(); entity != entities.end(); ++entity) {
+		if (!entity->isObject())
+			continue;
+		const Json::Value &homeAssistant = (*entity)["homeassistant"];
+		if (homeAssistant.isObject() && homeAssistant["name"].isString()) {
+			const string name = homeAssistant["name"].asString();
+			if (!name.empty())
+				titles.emplace(entity.name(), name);
+		}
+	}
+	return titles;
+}
+
+static string EntityTitle(const string_map &titles, const string &key, const string &friendlyName)
+{
+	const auto title = titles.find(key);
+	return title == titles.end() ? friendlyName : title->second;
+}
+
 void CBridge::onBridgeInfo(const string &payload)
 {
-	Json::Value info = ParseJson(payload);
+	const Json::Value info = ParseJson(payload);
+	if (!info.isObject())
+		return;
 	const Json::Value &permitJoin = info["permit_join"];
 
 	m_BridgeDevice.set("log_level", JsonString(info["log_level"]));
 	m_BridgeDevice.set("permit_join", permitJoin.isBool() && permitJoin.asBool() ? "1" : "0");
 	publishChanges();
+
+	const Json::Value &config = info["config"];
+	if (!config.isObject())
+		return;
+
+	m_DeviceTitles = ReadHomeAssistantTitles(config["devices"]);
+	m_GroupTitles = ReadHomeAssistantTitles(config["groups"]);
+
+	const Json::Value &devices = m_DeviceCatalog;
+	for (auto entry = devices.begin(); entry != devices.end(); ++entry) {
+		const string name = JsonString((*entry)["friendly_name"]);
+		CZigbeeDevice *device = findDevice(name);
+		if (device && !m_Groups.count(name))
+			updateDeviceTitle(device->wbDevice(), EntityTitle(m_DeviceTitles, entry.name(), name));
+	}
+	for (const auto &group : m_Groups)
+		updateDeviceTitle(m_Devices.at(group.first)->wbDevice(),
+			EntityTitle(m_GroupTitles, to_string(group.second.id), group.first));
 }
 
 bool CBridge::isReady(const Json::Value &info)
@@ -154,15 +200,234 @@ bool CBridge::isReady(const Json::Value &info)
 
 void CBridge::onBridgeDevices(const string &payload)
 {
-	Json::Value devices = ParseJson(payload);
+	const Json::Value devices = ParseJson(payload);
 	if (!devices.isArray())
 		return;
 
-	for (Json::ArrayIndex i = 0; i < devices.size(); i++) {
-		const Json::Value &info = devices[i];
-		if (info.isObject() && isReady(info) && !findDevice(JsonString(info["friendly_name"])))
+	m_DeviceCatalog = Json::Value(Json::objectValue);
+	for (const Json::Value &info : devices) {
+		if (!info.isObject() || !isReady(info))
+			continue;
+
+		const string address = JsonString(info["ieee_address"]);
+		if (!address.empty())
+			m_DeviceCatalog[address] = info;
+
+		const string name = JsonString(info["friendly_name"]);
+		auto existing = m_DevicesByWbId.find(CWbDevice::MakeId(name));
+		if (existing != m_DevicesByWbId.end() && m_Groups.count(existing->second->name()))
+			removeGroup(existing->second->name());
+		if (CZigbeeDevice *device = findDevice(name))
+			updateDeviceTitle(device->wbDevice(), EntityTitle(m_DeviceTitles, address, name));
+		else
 			addDevice(info);
 	}
+	syncGroups();
+}
+
+void CBridge::onBridgeGroups(const string &payload)
+{
+	Json::Value groups = ParseJson(payload);
+	if (!groups.isArray())
+		return;
+
+	for (const Json::Value &group : groups) {
+		if (!group.isObject() || !group["id"].isUInt() || !group["friendly_name"].isString() ||
+			group["friendly_name"].asString().empty() || !group["members"].isArray())
+			return;
+	}
+
+	m_GroupCatalog = std::move(groups);
+	syncGroups();
+}
+
+// Only expose a shared property when its meaning and input format agree.
+static bool MergeGroupExpose(CExpose &combined, const CExpose &member)
+{
+	if (combined.type != member.type || combined.unit != member.unit ||
+		combined.jsonOn != member.jsonOn || combined.jsonOff != member.jsonOff)
+		return false;
+
+	combined.access |= member.access;
+	if (member.hasMin) {
+		combined.valueMin = combined.hasMin ? max(combined.valueMin, member.valueMin) : member.valueMin;
+		combined.hasMin = true;
+	}
+	if (member.hasMax) {
+		combined.valueMax = combined.hasMax ? min(combined.valueMax, member.valueMax) : member.valueMax;
+		combined.hasMax = true;
+	}
+	if (combined.valueStep != member.valueStep)
+		combined.valueStep = 0;
+	if (!member.values.empty()) {
+		if (combined.values.empty()) {
+			combined.values = member.values;
+		}
+		else {
+			auto unsupported = [&](const Json::Value &value) {
+				return find(member.values.begin(), member.values.end(), value) == member.values.end();
+			};
+			combined.values.erase(remove_if(combined.values.begin(), combined.values.end(), unsupported), combined.values.end());
+			if (combined.values.empty())
+				return false;
+		}
+	}
+	return !combined.hasMin || !combined.hasMax || combined.valueMin <= combined.valueMax;
+}
+
+static void AddGroupScenes(const Json::Value &scenes, CExposeMap &exposes)
+{
+	if (!scenes.isArray())
+		return;
+
+	CExpose recall;
+	recall.name = "scene_recall";
+	recall.type = "enum";
+	recall.access = CExpose::AccessSet;
+	for (const Json::Value &scene : scenes) {
+		if (!scene.isObject() || !scene["id"].isUInt() || scene["id"].asUInt() > 255)
+			continue;
+
+		const Json::Value &id = scene["id"];
+		const string key = JsonString(id);
+		const string name = scene["name"].isString() ? scene["name"].asString() : "";
+		if (recall.valueTitles.emplace(key, name.empty() ? "Scene " + key : name).second)
+			recall.values.push_back(id);
+	}
+	if (!recall.values.empty())
+		exposes[recall.name] = std::move(recall);
+}
+
+static CExposeMap GroupExposes(const Json::Value &group, const Json::Value &devices, const string_vector &actionFields)
+{
+	CExposeMap exposes;
+	set<string> conflicts;
+	for (const Json::Value &member : group["members"]) {
+		if (!member.isObject() || !member["ieee_address"].isString() || !member["endpoint"].isUInt())
+			continue;
+
+		const Json::Value &device = devices[member["ieee_address"].asString()];
+		const Json::Value &endpoints = device["endpoints"];
+		const string endpointId = JsonString(member["endpoint"]);
+		const Json::Value &endpoint = endpoints.isObject() ? endpoints[endpointId] : Json::Value::nullSingleton();
+		const string endpointName = JsonString(endpoint["name"]);
+
+		CExposeMap memberExposes;
+		ParseGroupMemberExposes(device["definition"]["exposes"],
+			endpointName.empty() ? endpointId : endpointName, memberExposes);
+		for (const auto &entry : memberExposes) {
+			if (conflicts.count(entry.first) || entry.first == CZigbeeDevice::LAST_SEEN ||
+				find(actionFields.begin(), actionFields.end(), entry.first) != actionFields.end())
+				continue;
+
+			auto inserted = exposes.emplace(entry);
+			if (!inserted.second && !MergeGroupExpose(inserted.first->second, entry.second)) {
+				exposes.erase(inserted.first);
+				conflicts.insert(entry.first);
+			}
+		}
+	}
+	AddGroupScenes(group["scenes"], exposes);
+	for (auto &entry : exposes)
+		sort(entry.second.values.begin(), entry.second.values.end());
+	return exposes;
+}
+
+void CBridge::syncGroups()
+{
+	if (m_DeviceCatalog.isNull() || m_GroupCatalog.isNull())
+		return;
+
+	map<string, CGroup> discovered;
+	for (const Json::Value &info : m_GroupCatalog) {
+		const Json::UInt id = info["id"].asUInt();
+		if (id == 901) // Zigbee2MQTT's internal default bind group
+			continue;
+
+		CGroup &group = discovered[info["friendly_name"].asString()];
+		group.id = id;
+		group.exposes = GroupExposes(info, m_DeviceCatalog, m_Settings.actionFields);
+	}
+
+	for (auto current = m_Groups.begin(); current != m_Groups.end();) {
+		auto next = discovered.find(current->first);
+		auto previous = current++;
+		if (next == discovered.end() || next->second.id != previous->second.id)
+			removeGroup(previous->first);
+	}
+
+	for (auto &entry : discovered) {
+		const string &name = entry.first;
+		CGroup &group = entry.second;
+		const auto previous = m_Groups.find(name);
+		const bool newGroup = previous == m_Groups.end();
+		const string wbId = CWbDevice::MakeId(name);
+		auto owner = m_DriversOnBroker.find(wbId);
+		if (owner != m_DriversOnBroker.end() &&
+			(!owner->second.fromMeta.empty() || !owner->second.fromTopic.empty()) && !isOwnDevice(owner->second)) {
+			if (previous != m_Groups.end())
+				removeGroup(name);
+			continue;
+		}
+		if (previous != m_Groups.end() && previous->second.exposes == group.exposes)
+			continue;
+
+		unique_ptr<CZigbeeDevice> device(new CZigbeeDevice(name, group.exposes, NULL, {}, true));
+		device->wbDevice().setTitle(EntityTitle(m_GroupTitles, to_string(group.id), name));
+		if (previous != m_Groups.end()) {
+			group.state = std::move(previous->second.state);
+			if (group.state.isObject()) {
+				for (const string &property : group.state.getMemberNames()) {
+					if (!group.exposes.count(property))
+						group.state.removeMember(property);
+				}
+				device->applyState(group.state, "", 0);
+			}
+
+			set<string> keepTopics;
+			CMqttMessages messages;
+			device->wbDevice().describe(messages);
+			for (const CMqttMessage &message : messages)
+				keepTopics.insert(message.topic);
+			removeGroup(name, keepTopics);
+		}
+
+		if (addDevice(std::move(device))) {
+			if (newGroup) {
+				// Remove the control retained by older versions for this group.
+				const string topic = "/devices/" + wbId + "/controls/" + CZigbeeDevice::LAST_SEEN;
+				for (const char *suffix : {"", "/meta/type", "/meta/readonly", "/meta/order", "/meta"})
+					m_Transport->publish(topic + suffix, "", true);
+			}
+			m_Groups.emplace(name, std::move(group));
+			auto pending = m_PendingGroupStates.find(name);
+			if (pending != m_PendingGroupStates.end())
+				onMessage(m_Settings.baseTopic + "/" + name, pending->second, true);
+		}
+	}
+	m_PendingGroupStates.clear();
+}
+
+void CBridge::removeGroup(string name, const set<string> &keepTopics)
+{
+	CWbDevice &device = m_Devices.at(name)->wbDevice();
+	const string &wbId = device.id();
+	m_Transport->unsubscribe(ControlCommandFilter(wbId));
+
+	auto owner = m_DriversOnBroker.find(wbId);
+	if (owner == m_DriversOnBroker.end() || isOwnDevice(owner->second) ||
+		(owner->second.fromMeta.empty() && owner->second.fromTopic.empty())) {
+		CMqttMessages messages;
+		device.describe(messages);
+		for (const CMqttMessage &message : messages) {
+			if (message.retain && !keepTopics.count(message.topic))
+				m_Transport->publish(message.topic, "", true);
+		}
+	}
+
+	m_DevicesByWbId.erase(wbId);
+	m_Devices.erase(name);
+	m_Groups.erase(name);
 }
 
 void CBridge::addDevice(const Json::Value &info)
@@ -173,29 +438,54 @@ void CBridge::addDevice(const Json::Value &info)
 
 	CExposeMap exposes;
 	ParseExposes(info["definition"]["exposes"], exposes);
-
 	unique_ptr<CZigbeeDevice> device(
 		new CZigbeeDevice(name, exposes, m_Settings.findModel(modelId), m_Settings.actionFields));
+	device->wbDevice().setTitle(EntityTitle(m_DeviceTitles, JsonString(info["ieee_address"]), name));
+	addDevice(std::move(device));
+}
 
+bool CBridge::addDevice(unique_ptr<CZigbeeDevice> device)
+{
 	const string &wbId = device->wbDevice().id();
 	if (wbId == m_BridgeDevice.id() || m_DevicesByWbId.count(wbId)) {
-		m_Log->Printf(1, "Device %s skipped: /devices/%s is already taken", name.c_str(), wbId.c_str());
-		return;
+		m_Log->Printf(1, "Device %s skipped: /devices/%s is already taken", device->name().c_str(), wbId.c_str());
+		return false;
 	}
 
 	publishDevice(device->wbDevice());
 	subscribeToCommands(device->wbDevice());
 	m_DevicesByWbId[wbId] = device.get();
+	const string name = device->name();
 	m_Devices[name] = std::move(device);
+	return true;
 }
 
-void CBridge::onDeviceState(const string &name, const string &payload)
+void CBridge::onDeviceState(const string &name, const string &payload, bool retained)
 {
-	CZigbeeDevice *device = findDevice(name);
-	if (!device || payload.empty())
+	if (payload.empty())
 		return;
 
-	if (device->applyState(ParseJson(payload), payload, m_Clock()))
+	CZigbeeDevice *device = findDevice(name);
+	if (!device) {
+		if (retained && (m_DeviceCatalog.isNull() || m_GroupCatalog.isNull()))
+			m_PendingGroupStates[name] = payload;
+		return;
+	}
+
+	const Json::Value state = ParseJson(payload);
+	auto group = m_Groups.find(name);
+	const long long now = m_Clock();
+	if (group != m_Groups.end()) {
+		if (!state.isObject())
+			return;
+		for (const string &property : state.getMemberNames()) {
+			const Json::Value &value = state[property];
+			if (property != "last_seen" && !value.isArray() && !value.isObject())
+				group->second.state[property] = value;
+		}
+	}
+
+	if (device->applyState(state, payload, now))
 		publishDevice(device->wbDevice());
 
 	publishChanges();
@@ -219,6 +509,9 @@ void CBridge::onControlCommand(const string &wbDevice, const string &control, co
 		return;
 	}
 
+	if (retained && m_Groups.count(i->second->name()))
+		return;
+
 	string request;
 	if (!i->second->buildSetPayload(control, payload, request)) {
 		m_Log->Printf(3, "Rejected command for control %s/%s", wbDevice.c_str(), control.c_str());
@@ -233,6 +526,17 @@ void CBridge::subscribeToCommands(const CWbDevice &device)
 	string filter = ControlCommandFilter(device.id());
 	m_Log->Printf(5, "subscribe to %s", filter.c_str());
 	m_Transport->subscribe(filter);
+}
+
+void CBridge::updateDeviceTitle(CWbDevice &device, const string &title)
+{
+	if (device.title() == title)
+		return;
+
+	device.setTitle(title);
+	CMqttMessages messages;
+	device.describeDevice(messages);
+	publish(messages);
 }
 
 // Publishes the whole device: metadata and current values of all controls.
@@ -319,6 +623,10 @@ void CBridge::refresh()
 
 	m_DevicesByWbId.clear();
 	m_Devices.clear();
+	m_Groups.clear();
+	m_DeviceCatalog = Json::Value();
+	m_GroupCatalog = Json::Value();
+	m_PendingGroupStates.clear();
 	beginCleanup();
 }
 

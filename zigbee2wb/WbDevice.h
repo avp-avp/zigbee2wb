@@ -24,7 +24,11 @@ struct CWbControl
 	bool hasMin, hasMax;
 	double min, max, precision; // precision is omitted when zero
 	int decimals;              // -1: keep the original value format
-	map<string, Json::Value> enumValues; // WB payloads mapped to announced Zigbee values
+	struct CEnumOption {
+		Json::Value zigbeeValue;
+		string title;
+	};
+	map<string, CEnumOption> enumValues; // keyed by the WB payload
 	int order;           // position in the user interface, starts from 1
 	string value;
 	bool changed;        // the value was set after it was published last time
@@ -52,6 +56,7 @@ public:
 
 	const string &id() const { return m_Id; }
 	const string &title() const { return m_Title; }
+	void setTitle(const string &title) { m_Title = title; }
 	// Name of this service, published as the driver of every device it creates.
 	static const char *DriverName();
 
@@ -66,6 +71,8 @@ public:
 	void set(const string &name, const string &value);
 	const string &value(const string &name) const;
 
+	// Device metadata only.
+	void describeDevice(CMqttMessages &messages) const;
 	// Metadata of the device and of all its controls plus the current values.
 	void describe(CMqttMessages &messages);
 	// Values set since they were published last time.

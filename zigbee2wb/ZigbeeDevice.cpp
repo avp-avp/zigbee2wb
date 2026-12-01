@@ -12,7 +12,7 @@ const char *CZigbeeDevice::LAST_SEEN = "lastSeen";
 const char *CZigbeeDevice::RAW = "raw";
 
 CZigbeeDevice::CZigbeeDevice(const string &name, const CExposeMap &exposes,
-	const CModelTemplate *modelTemplate, const string_vector &actionFields)
+	const CModelTemplate *modelTemplate, const string_vector &actionFields, bool isGroup)
 	:m_Name(name), m_WbDevice(CWbDevice::MakeId(name), name), m_Exposes(exposes),
 	m_ActionFields(actionFields), m_JsonControl(false)
 {
@@ -21,7 +21,8 @@ CZigbeeDevice::CZigbeeDevice(const string &name, const CExposeMap &exposes,
 		m_JsonControl = modelTemplate->jsonControl;
 	}
 
-	m_WbDevice.addControl(LAST_SEEN, CWBControl::Text, true);
+	if (!isGroup)
+		m_WbDevice.addControl(LAST_SEEN, CWBControl::Text, true);
 	if (m_JsonControl)
 		m_WbDevice.addControl(RAW, CWBControl::Text, true);
 
@@ -43,9 +44,10 @@ CZigbeeDevice::CZigbeeDevice(const string &name, const CExposeMap &exposes,
 		}
 	}
 
-	// Set-only values never show up in the state, so they would never get a control.
+	// Set-only values have no state report. Groups also need writable controls
+	// before their first command, which may be what produces the first report.
 	for_each_const(CExposeMap, m_Exposes, i) {
-		if (i->second.isSettable() && !i->second.isPublished())
+		if (i->second.isSettable() && (isGroup || !i->second.isPublished()))
 			createControl(i->first);
 	}
 }
@@ -92,10 +94,12 @@ bool CZigbeeDevice::createControl(const string &name)
 
 	if (expose->type == "enum" && control.type == CWBControl::Text && !isActionField(name)) {
 		for (const Json::Value &option : expose->values) {
-			string value = JsonString(option);
+			const string zigbeeValue = JsonString(option);
+			string value = zigbeeValue;
 			if (rule)
 				rule->valueMap.toWb(value, value);
-			control.enumValues[value] = option;
+			const auto title = expose->valueTitles.find(zigbeeValue);
+			control.enumValues[value] = {option, title == expose->valueTitles.end() ? zigbeeValue : title->second};
 		}
 	}
 
@@ -248,7 +252,7 @@ bool CZigbeeDevice::buildSetPayload(const string &control, const string &value, 
 		auto option = target->enumValues.find(value);
 		if (option == target->enumValues.end())
 			return false;
-		request[control] = option->second;
+		request[control] = option->second.zigbeeValue;
 	}
 	payload = ToJson(request);
 	return true;
@@ -286,6 +290,9 @@ bool CZigbeeDevice::applyState(const Json::Value &state, const string &rawPayloa
 		if (button && button->isPushButton())
 			m_WbDevice.set(value, "1");
 	}
+
+	if (!m_WbDevice.hasControl(LAST_SEEN))
+		return controlsAdded;
 
 	// zigbee2mqtt adds "last_seen" when the advanced.last_seen option is enabled.
 	string lastSeen = state.isObject() ? JsonString(state["last_seen"]) : "";

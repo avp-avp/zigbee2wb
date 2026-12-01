@@ -11,14 +11,40 @@ bool CExpose::isOnOff() const
 	return (type == "switch" || type == "binary") && valueOn != "" && valueOff != "";
 }
 
-static void AddExpose(const Json::Value &json, CExposeMap &result)
+bool CExpose::operator==(const CExpose &other) const
+{
+	return name == other.name && type == other.type && unit == other.unit && access == other.access &&
+		hasMin == other.hasMin && hasMax == other.hasMax &&
+		(!hasMin || valueMin == other.valueMin) && (!hasMax || valueMax == other.valueMax) &&
+		valueStep == other.valueStep && jsonOn == other.jsonOn && jsonOff == other.jsonOff &&
+		values == other.values && valueTitles == other.valueTitles;
+}
+
+static void AddExpose(const Json::Value &json, CExposeMap &result,
+	const string *groupEndpoint, const string &parentEndpoint = "")
 {
 	CExpose expose;
 	expose.name = JsonString(json["property"]);
 	if (expose.name.empty())
 		return;
 
-	expose.type     = JsonString(json["type"]);
+	expose.type = JsonString(json["type"]);
+	if (groupEndpoint) {
+		if (expose.type != "binary" && expose.type != "numeric" && expose.type != "enum" && expose.type != "text")
+			return;
+
+		string endpoint = JsonString(json["endpoint"]);
+		if (endpoint.empty())
+			endpoint = parentEndpoint;
+		if (!endpoint.empty()) {
+			if (endpoint != *groupEndpoint)
+				return;
+			const string suffix = "_" + endpoint;
+			if (expose.name.size() > suffix.size() &&
+				expose.name.compare(expose.name.size() - suffix.size(), suffix.size(), suffix) == 0)
+				expose.name.erase(expose.name.size() - suffix.size());
+		}
+	}
 	expose.unit     = JsonString(json["unit"]);
 	expose.access   = JsonInt(json["access"]);
 	const Json::Value &min = json["value_min"];
@@ -49,7 +75,7 @@ static void AddExpose(const Json::Value &json, CExposeMap &result)
 	result[expose.name] = expose;
 }
 
-void ParseExposes(const Json::Value &exposes, CExposeMap &result)
+static void ParseExposes(const Json::Value &exposes, CExposeMap &result, const string *groupEndpoint)
 {
 	if (!exposes.isArray())
 		return;
@@ -61,15 +87,26 @@ void ParseExposes(const Json::Value &exposes, CExposeMap &result)
 
 		const Json::Value &features = expose["features"];
 		if (!JsonString(expose["property"]).empty() || !features.isArray()) {
-			AddExpose(expose, result);
+			AddExpose(expose, result, groupEndpoint);
 			continue;
 		}
 
+		const string parentEndpoint = groupEndpoint ? JsonString(expose["endpoint"]) : "";
 		for (Json::ArrayIndex feature = 0; feature < features.size(); feature++) {
 			if (features[feature].isObject())
-				AddExpose(features[feature], result);
+				AddExpose(features[feature], result, groupEndpoint, parentEndpoint);
 		}
 	}
+}
+
+void ParseExposes(const Json::Value &exposes, CExposeMap &result)
+{
+	ParseExposes(exposes, result, NULL);
+}
+
+void ParseGroupMemberExposes(const Json::Value &exposes, const string &endpoint, CExposeMap &result)
+{
+	ParseExposes(exposes, result, &endpoint);
 }
 
 CWBControl::ControlType GuessControlType(const CExpose &expose)

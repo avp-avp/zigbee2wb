@@ -394,7 +394,7 @@ TEST_CASE_FIXTURE(CBridgeFixture, "empty and malformed payloads do not break the
 	CHECK(control("Socket 1", "state") == "1");
 }
 
-TEST_CASE_FIXTURE(CBridgeFixture, "groups and other bridge topics are ignored") {
+TEST_CASE_FIXTURE(CBridgeFixture, "malformed groups and unknown bridge topics are ignored") {
 	bridge.onMessage("zigbee2mqtt/bridge/groups", "[{\"friendly_name\":\"all\",\"scenes\":[]}]");
 	bridge.onMessage("zigbee2mqtt/bridge/config", "{\"permit_join\":true}");
 	bridge.onMessage("zigbee2mqtt/bridge/event", "{\"type\":\"device_joined\",\"data\":{}}");
