@@ -61,6 +61,9 @@ Zigbee2MQTT determines `precision` when available.
 {"models": {"SENSOR_MODEL": {"controls": {"temperature": {"type": "value", "decimals": 0}}}}}
 ```
 
+Zigbee2MQTT enums such as thermostat `system_mode` publish their options in WB
+`meta.enum`. Writable text controls with enum options appear as dropdowns in HomeUI.
+
 Tests live in `tests/test_<module>.cpp`; `tests/data/bridge_devices.json` is a sample
 `bridge/devices` payload.
 

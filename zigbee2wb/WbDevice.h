@@ -24,6 +24,7 @@ struct CWbControl
 	bool hasMin, hasMax;
 	double min, max, precision; // precision is omitted when zero
 	int decimals;              // -1: keep the original value format
+	map<string, Json::Value> enumValues; // WB payloads mapped to announced Zigbee values
 	int order;           // position in the user interface, starts from 1
 	string value;
 	bool changed;        // the value was set after it was published last time

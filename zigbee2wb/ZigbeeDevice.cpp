@@ -37,8 +37,8 @@ CZigbeeDevice::CZigbeeDevice(const string &name, const CExposeMap &exposes,
 		}
 		else if (expose.type == "enum" && isActionField(expose.name)) {
 			// Every possible action becomes a push button.
-			for_each_const(string_vector, expose.values, value)
-				m_WbDevice.addControl(*value, CWBControl::PushButton, true);
+			for (const Json::Value &value : expose.values)
+				m_WbDevice.addControl(JsonString(value), CWBControl::PushButton, true);
 		}
 	}
 
@@ -88,6 +88,15 @@ bool CZigbeeDevice::createControl(const string &name)
 	control.units = unit.wbUnits;
 	if (unit.scale != 1.0)
 		m_UnitScales[name] = unit.scale;
+
+	if (expose->type == "enum" && control.type == CWBControl::Text && !isActionField(name)) {
+		for (const Json::Value &option : expose->values) {
+			string value = JsonString(option);
+			if (rule)
+				rule->valueMap.toWb(value, value);
+			control.enumValues[value] = option;
+		}
+	}
 
 	if (expose->type == "numeric") {
 		const bool measurement = control.readonly &&
@@ -185,7 +194,15 @@ bool CZigbeeDevice::buildSetPayload(const string &control, const string &value, 
 		return false;
 
 	Json::Value request(Json::objectValue);
-	request[control] = toZigbee(control, value);
+	if (target->enumValues.empty()) {
+		request[control] = toZigbee(control, value);
+	}
+	else {
+		auto option = target->enumValues.find(value);
+		if (option == target->enumValues.end())
+			return false;
+		request[control] = option->second;
+	}
 	payload = ToJson(request);
 	return true;
 }

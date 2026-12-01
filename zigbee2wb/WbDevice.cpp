@@ -112,6 +112,8 @@ void CWbDevice::describe(CMqttMessages &messages)
 		if (control.hasMin) meta["min"] = JsonNumber(control.min);
 		if (control.hasMax) meta["max"] = JsonNumber(control.max);
 		if (control.precision > 0) meta["precision"] = JsonNumber(control.precision);
+		for (const auto &option : control.enumValues)
+			meta["enum"][option.first] = Title(JsonString(option.second));
 
 		messages.push_back(CMqttMessage(topic + "/meta", ToJson(meta), true));
 		messages.push_back(CMqttMessage(topic + "/meta/type", type, true));
