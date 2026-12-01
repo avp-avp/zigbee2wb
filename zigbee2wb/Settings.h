@@ -9,6 +9,7 @@ struct CControlRule
 {
 	CWBControl::ControlType type;
 	int max;               // <= 0: use the maximum announced by the device
+	int decimals;          // -1: use the default for this measurement
 	CValueMap valueMap;    // optional value dictionary
 
 	CControlRule();

@@ -37,14 +37,16 @@ TEST_CASE("CValueMap supports the same variable as input and output") {
 }
 
 TEST_CASE("hPa is converted to mmHg") {
-	CHECK(HectopascalToMmHg("1013.25") == "760.0");
-	CHECK(HectopascalToMmHg("1000") == "750.1");
+	CUnit unit = GetUnit("hPa", "pressure");
+	CHECK(1013.25 * unit.scale == doctest::Approx(760.0).epsilon(0.0001));
+	CHECK(1000 * unit.scale == doctest::Approx(750.1).epsilon(0.0001));
 }
 
 TEST_CASE("mV is converted to V") {
-	CHECK(MillivoltToVolt("3025") == "3.025");
-	CHECK(MillivoltToVolt("3000") == "3.000");
-	CHECK(MillivoltToVolt("0") == "0.000");
+	CUnit unit = GetUnit("mV", "voltage");
+	CHECK(3025 * unit.scale == doctest::Approx(3.025));
+	CHECK(3000 * unit.scale == doctest::Approx(3.0));
+	CHECK(0 * unit.scale == 0.0);
 }
 
 TEST_CASE("units with the same name in both systems pass through") {
@@ -53,7 +55,7 @@ TEST_CASE("units with the same name in both systems pass through") {
 		CAPTURE(units[i]);
 		CUnit unit = GetUnit(units[i], "anything");
 		CHECK(unit.wbUnits == units[i]);
-		CHECK((unit.converter == NULL));
+		CHECK(unit.scale == 1.0);
 	}
 }
 
@@ -73,18 +75,18 @@ TEST_CASE("percent of humidity is relative humidity") {
 TEST_CASE("pressure and millivolts are converted") {
 	CUnit pressure = GetUnit("hPa", "pressure");
 	CHECK(pressure.wbUnits == "mmHg");
-	CHECK((pressure.converter == &HectopascalToMmHg));
+	CHECK(pressure.decimals == 1);
 
 	CUnit voltage = GetUnit("mV", "voltage");
 	CHECK(voltage.wbUnits == "V");
-	CHECK((voltage.converter == &MillivoltToVolt));
+	CHECK(voltage.decimals == 3);
 }
 
 TEST_CASE("units unknown to Wiren Board are dropped") {
 	CHECK(GetUnit("lqi", "linkquality").wbUnits == "");
 	CHECK(GetUnit("mired", "color_temp").wbUnits == "");
 	CHECK(GetUnit("", "state").wbUnits == "");
-	CHECK((GetUnit("lqi", "linkquality").converter == NULL));
+	CHECK(GetUnit("lqi", "linkquality").scale == 1.0);
 }
 
 }

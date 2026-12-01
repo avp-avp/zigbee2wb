@@ -26,16 +26,6 @@ bool CValueMap::toZigbee(const string &wbValue, string &result) const
 	return Lookup(m_ToZigbee, wbValue, result);
 }
 
-string HectopascalToMmHg(const string &value)
-{
-	return ftoa(atof(value) / 1.33322387415, 1);
-}
-
-string MillivoltToVolt(const string &value)
-{
-	return ftoa(0.001 * atoi(value), 3);
-}
-
 // Units that zigbee2mqtt and the Wiren Board conventions spell the same way.
 static const char *COMMON_UNITS[] = {
 	"V", "mV", "A", "mA", "W", "kWh", "VA", "var", "kvarh", "Ohm", "mOhm",
@@ -60,11 +50,13 @@ CUnit GetUnit(const string &zigbeeUnit, const string &property)
 	if (zigbeeUnit == "hPa") {
 		// Not a conventional unit, but the usual one for weather in mmHg countries.
 		unit.wbUnits = "mmHg";
-		unit.converter = HectopascalToMmHg;
+		unit.scale = 1.0 / 1.33322387415;
+		unit.decimals = 1;
 	}
 	else if (zigbeeUnit == "mV") {
 		unit.wbUnits = "V";
-		unit.converter = MillivoltToVolt;
+		unit.scale = 0.001;
+		unit.decimals = 3;
 	}
 	else if (zigbeeUnit == "%" && property.find("humidity") != string::npos) {
 		unit.wbUnits = "%, RH";

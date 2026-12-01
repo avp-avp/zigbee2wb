@@ -16,19 +16,14 @@ public:
 	bool toZigbee(const string &wbValue, string &result) const;
 };
 
-// Converts a numeric zigbee2mqtt value to the unit used by Wiren Board.
-typedef string (*UnitConverterFunc)(const string &value);
-
-string HectopascalToMmHg(const string &value);
-string MillivoltToVolt(const string &value);
-
 // How a zigbee2mqtt unit is shown in Wiren Board.
 struct CUnit
 {
 	string wbUnits;                // value of the "units" meta; empty when there is no match
-	UnitConverterFunc converter;   // NULL when the value is published as is
+	double scale;                 // multiply Zigbee values by this to get WB values
+	int decimals;                 // display format for a converted value, or -1
 
-	CUnit() :converter(NULL) {}
+	CUnit() :scale(1.0), decimals(-1) {}
 };
 
 // Maps a zigbee2mqtt unit (degrees Celsius, "hPa", "mV", ...) of the given property to the

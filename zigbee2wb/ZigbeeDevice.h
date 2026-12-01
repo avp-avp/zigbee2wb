@@ -7,13 +7,13 @@
 
 class CZigbeeDevice
 {
-	typedef map<string, UnitConverterFunc> CUnitConverters;
+	typedef map<string, double> CUnitScales;
 
 	string m_Name;
 	CWbDevice m_WbDevice;
 	CExposeMap m_Exposes;
 	CControlRules m_Rules;
-	CUnitConverters m_UnitConverters;
+	CUnitScales m_UnitScales;
 	string_vector m_ActionFields;
 	bool m_JsonControl;
 
@@ -45,6 +45,6 @@ private:
 	bool isActionField(const string &name) const;
 	// Returns false when the device does not expose such a value.
 	bool createControl(const string &name);
-	string toWb(const string &control, const string &value) const;
+	string toWb(const string &control, const Json::Value &value) const;
 	Json::Value toZigbee(const string &control, const string &value) const;
 };

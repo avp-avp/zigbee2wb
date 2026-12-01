@@ -3,7 +3,7 @@
 
 CWbControl::CWbControl()
 	:type(CWBControl::Text), readonly(true), hasMin(false), hasMax(false),
-	min(0), max(0), order(0), changed(false)
+	min(0), max(0), precision(0), decimals(-1), order(0), changed(false)
 {
 }
 
@@ -109,16 +109,18 @@ void CWbDevice::describe(CMqttMessages &messages)
 		meta["readonly"] = control.readonly;
 		meta["order"] = control.order;
 		if (hasUnits) meta["units"] = control.units;
-		if (control.hasMin) meta["min"] = control.min;
-		if (control.hasMax) meta["max"] = control.max;
+		if (control.hasMin) meta["min"] = JsonNumber(control.min);
+		if (control.hasMax) meta["max"] = JsonNumber(control.max);
+		if (control.precision > 0) meta["precision"] = JsonNumber(control.precision);
 
 		messages.push_back(CMqttMessage(topic + "/meta", ToJson(meta), true));
 		messages.push_back(CMqttMessage(topic + "/meta/type", type, true));
 		messages.push_back(CMqttMessage(topic + "/meta/readonly", control.readonly ? "1" : "0", true));
 		messages.push_back(CMqttMessage(topic + "/meta/order", itoa(control.order), true));
 		if (hasUnits) messages.push_back(CMqttMessage(topic + "/meta/units", control.units, true));
-		if (control.hasMin) messages.push_back(CMqttMessage(topic + "/meta/min", itoa(control.min), true));
-		if (control.hasMax) messages.push_back(CMqttMessage(topic + "/meta/max", itoa(control.max), true));
+		if (control.hasMin) messages.push_back(CMqttMessage(topic + "/meta/min", ToJson(meta["min"]), true));
+		if (control.hasMax) messages.push_back(CMqttMessage(topic + "/meta/max", ToJson(meta["max"]), true));
+		if (control.precision > 0) messages.push_back(CMqttMessage(topic + "/meta/precision", ToJson(meta["precision"]), true));
 
 		if (!control.isPushButton() && !control.value.empty()) {
 			messages.push_back(CMqttMessage(topic, control.value, true));

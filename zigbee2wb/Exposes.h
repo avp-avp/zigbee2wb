@@ -11,7 +11,9 @@ struct CExpose
 	string type;   // numeric, binary, enum, text, ...
 	string unit;
 	int access;
-	int valueMin, valueMax;     // 0 when not announced
+	bool hasMin, hasMax;
+	double valueMin, valueMax;
+	double valueStep;          // 0 when there is no positive step
 	string valueOn, valueOff;   // binary only, as text
 	Json::Value jsonOn, jsonOff;   // binary only, as announced ("ON" or true)
 	string_vector values;       // enum only

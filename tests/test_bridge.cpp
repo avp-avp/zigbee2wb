@@ -264,7 +264,7 @@ TEST_CASE_FIXTURE(CBridgeFixture, "metadata is published only when new controls 
 	mqtt.clear();
 
 	bridge.onMessage("zigbee2mqtt/Outdoor", "{\"temperature\":22}");
-	CHECK(control("Outdoor", "temperature") == "22");
+	CHECK(control("Outdoor", "temperature") == "22.0");
 	CHECK(control("Outdoor", "lastSeen") == "1700000000000");
 	CHECK(mqtt.published.size() == 2);
 

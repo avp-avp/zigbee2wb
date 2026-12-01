@@ -9,6 +9,9 @@ Json::Value ParseJson(const string &text);
 // empty string for null, arrays and objects.
 string JsonString(const Json::Value &value);
 
+// Preserve the integer representation when the value fits in a JSON integer.
+Json::Value JsonNumber(double value);
+
 // Compact single-line JSON text.
 string ToJson(const Json::Value &value);
 
