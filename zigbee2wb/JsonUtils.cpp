@@ -34,6 +34,14 @@ int JsonInt(const Json::Value &value, int defaultValue)
 	return (int)number;
 }
 
+Json::Value JsonNumber(double value)
+{
+	Json::Value number(value);
+	if (number.isInt64())
+		return Json::Value(number.asInt64());
+	return number;
+}
+
 string ToJson(const Json::Value &value)
 {
 	Json::StreamWriterBuilder builder;

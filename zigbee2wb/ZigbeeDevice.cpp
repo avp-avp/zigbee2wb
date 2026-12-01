@@ -1,4 +1,8 @@
 #include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 
 #include "ZigbeeDevice.h"
 #include "JsonUtils.h"
@@ -69,37 +73,81 @@ bool CZigbeeDevice::createControl(const string &name)
 		return false;
 
 	const CControlRule *rule = findRule(name);
+	const CUnit unit = GetUnit(expose->unit, name);
 	CWbControl &control = m_WbDevice.addControl(name,
 		rule ? rule->type : GuessControlType(*expose), !expose->isSettable());
 
 	if (rule && rule->max > 0)
 		control.setMax(rule->max);
-	else if (expose->valueMax)
-		control.setMax(expose->valueMax);
+	else if (expose->hasMax)
+		control.setMax(expose->valueMax * unit.scale);
 
-	if (expose->valueMin)
-		control.setMin(expose->valueMin);
+	if (expose->hasMin)
+		control.setMin(expose->valueMin * unit.scale);
 
-	CUnit unit = GetUnit(expose->unit, name);
 	control.units = unit.wbUnits;
-	if (unit.converter)
-		m_UnitConverters[name] = unit.converter;
+	if (unit.scale != 1.0)
+		m_UnitScales[name] = unit.scale;
+
+	if (expose->type == "numeric") {
+		const bool measurement = control.readonly &&
+			(unit.wbUnits == "deg C" || unit.wbUnits == "%, RH");
+		const bool hasDecimals = rule && rule->decimals >= 0;
+		const double step = expose->valueStep * unit.scale;
+
+		const bool writableStep = step > 0 && !control.readonly;
+		if (hasDecimals)
+			control.decimals = rule->decimals;
+		else if (measurement)
+			control.decimals = 1;
+		else if (!writableStep)
+			control.decimals = unit.decimals;
+
+		if (writableStep)
+			control.precision = step;
+		else if (hasDecimals || measurement)
+			control.precision = pow(10.0, -control.decimals);
+		else
+			control.precision = step;
+	}
 
 	return true;
 }
 
-string CZigbeeDevice::toWb(const string &control, const string &value) const
+string CZigbeeDevice::toWb(const string &control, const Json::Value &json) const
 {
-	string result = value;
+	const string value = JsonString(json);
+	string result;
 	const CControlRule *rule = findRule(control);
 	if (rule && rule->valueMap.toWb(value, result))
 		return result;
 
-	CUnitConverters::const_iterator converter = m_UnitConverters.find(control);
-	if (converter != m_UnitConverters.end())
-		return converter->second(value);
+	const int decimals = m_WbDevice.findControl(control)->decimals;
+	CUnitScales::const_iterator scale = m_UnitScales.find(control);
+	if (decimals < 0 && scale == m_UnitScales.end())
+		return value;
 
-	return value;
+	double number;
+	if (json.isNumeric()) {
+		number = json.asDouble();
+	}
+	else {
+		const char *start = value.c_str();
+		char *end = NULL;
+		number = strtod(start, &end);
+		if (end == start || *end != 0 || !isfinite(number))
+			return value;
+	}
+
+	if (scale != m_UnitScales.end())
+		number *= scale->second;
+	if (decimals < 0)
+		return ToJson(JsonNumber(number));
+
+	ostringstream formatted;
+	formatted.imbue(locale::classic());
+	formatted << fixed << setprecision(decimals) << number;
+	return formatted.str();
 }
 
 // zigbee2mqtt expects values of the same JSON type it publishes:
@@ -108,8 +156,7 @@ Json::Value CZigbeeDevice::toZigbee(const string &control, const string &value) 
 {
 	string text = value;
 	const CControlRule *rule = findRule(control);
-	if (rule)
-		rule->valueMap.toZigbee(value, text);
+	const bool mapped = rule && rule->valueMap.toZigbee(value, text);
 
 	const CExpose *expose = findExpose(control);
 	if (expose && expose->isOnOff()) {
@@ -120,10 +167,11 @@ Json::Value CZigbeeDevice::toZigbee(const string &control, const string &value) 
 	if (expose && expose->type == "numeric" && !text.empty()) {
 		char *end = NULL;
 		double number = strtod(text.c_str(), &end);
-		if (*end == 0) {
-			if (number == (double)(Json::Int64)number)
-				return Json::Value((Json::Int64)number);
-			return Json::Value(number);
+		if (*end == 0 && isfinite(number)) {
+			CUnitScales::const_iterator scale = m_UnitScales.find(control);
+			if (!mapped && scale != m_UnitScales.end())
+				number /= scale->second;
+			return JsonNumber(number);
 		}
 	}
 
@@ -166,7 +214,7 @@ bool CZigbeeDevice::applyState(const Json::Value &state, const string &rawPayloa
 			controlsAdded = true;
 		}
 
-		string value = toWb(name, JsonString(json));
+		string value = toWb(name, json);
 		m_WbDevice.set(name, value);
 
 		// An action presses the push button named after it.

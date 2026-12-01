@@ -3,7 +3,7 @@
 #include "Settings.h"
 
 CControlRule::CControlRule()
-	:type(CWBControl::Error), max(-1)
+	:type(CWBControl::Error), max(-1), decimals(-1)
 {
 }
 
@@ -39,6 +39,9 @@ static CControlRule LoadControlRule(const CConfigItem &config, const CValueMaps 
 		throw CHaException(CHaException::ErrBadParam, "Unknown type: %s", typeName.c_str());
 
 	rule.max = config.getInt("max", false, -1);
+	rule.decimals = config.getInt("decimals", false, -1);
+	if (rule.decimals < -1 || rule.decimals > 15)
+		throw CHaException(CHaException::ErrBadParam, "Invalid control decimals: %d", rule.decimals);
 
 	string converter = config.getStr("converter", false, "");
 	if (converter != "") {

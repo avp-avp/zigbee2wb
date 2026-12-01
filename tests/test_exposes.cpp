@@ -1,8 +1,6 @@
 #include "TestHelpers.h"
 #include "../zigbee2wb/Exposes.h"
 
-#include <climits>
-
 static CExposeMap Parse(const string &json)
 {
 	CExposeMap result;
@@ -16,6 +14,7 @@ static CExpose Expose(const string &name, const string &type, int access = 1, in
 	expose.name = name;
 	expose.type = type;
 	expose.access = access;
+	expose.hasMax = valueMax != 0;
 	expose.valueMax = valueMax;
 	return expose;
 }
@@ -116,7 +115,7 @@ TEST_CASE("a missing or malformed exposes list gives no exposes") {
 
 TEST_CASE("a huge value_max does not break parsing") {
 	CExposeMap exposes = Parse("[{\"type\":\"numeric\",\"property\":\"energy\",\"value_max\":4294967295}]");
-	CHECK(exposes["energy"].valueMax == INT_MAX);
+	CHECK(exposes["energy"].valueMax == 4294967295.0);
 }
 
 TEST_CASE("binary values are switches") {

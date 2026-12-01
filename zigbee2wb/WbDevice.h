@@ -22,7 +22,8 @@ struct CWbControl
 	string units;        // published only for the "value" type
 	bool readonly;
 	bool hasMin, hasMax;
-	int min, max;
+	double min, max, precision; // precision is omitted when zero
+	int decimals;              // -1: keep the original value format
 	int order;           // position in the user interface, starts from 1
 	string value;
 	bool changed;        // the value was set after it was published last time
@@ -30,8 +31,8 @@ struct CWbControl
 	CWbControl();
 	// Push buttons are stateless: a press is "1", published without the retained flag.
 	bool isPushButton() const { return type == CWBControl::PushButton; }
-	void setMin(int value) { min = value; hasMin = true; }
-	void setMax(int value) { max = value; hasMax = true; }
+	void setMin(double value) { min = value; hasMin = true; }
+	void setMax(double value) { max = value; hasMax = true; }
 };
 
 class CWbDevice

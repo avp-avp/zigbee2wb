@@ -2,7 +2,7 @@
 #include "JsonUtils.h"
 
 CExpose::CExpose()
-	:access(0), valueMin(0), valueMax(0)
+	:access(0), hasMin(false), hasMax(false), valueMin(0), valueMax(0), valueStep(0)
 {
 }
 
@@ -21,8 +21,17 @@ static void AddExpose(const Json::Value &json, CExposeMap &result)
 	expose.type     = JsonString(json["type"]);
 	expose.unit     = JsonString(json["unit"]);
 	expose.access   = JsonInt(json["access"]);
-	expose.valueMin = JsonInt(json["value_min"]);
-	expose.valueMax = JsonInt(json["value_max"]);
+	const Json::Value &min = json["value_min"];
+	const Json::Value &max = json["value_max"];
+	const Json::Value &step = json["value_step"];
+	expose.hasMin = min.isNumeric();
+	expose.hasMax = max.isNumeric();
+	if (expose.hasMin)
+		expose.valueMin = min.asDouble();
+	if (expose.hasMax)
+		expose.valueMax = max.asDouble();
+	if (step.isNumeric() && step.asDouble() > 0)
+		expose.valueStep = step.asDouble();
 	expose.valueOn  = JsonString(json["value_on"]);
 	expose.valueOff = JsonString(json["value_off"]);
 	expose.jsonOn   = json["value_on"];
@@ -68,7 +77,8 @@ CWBControl::ControlType GuessControlType(const CExpose &expose)
 	if (expose.type == "numeric") {
 		// A slider makes sense only for a value that can be changed and has a limit.
 		// Everything else is a generic value; what it measures is told by its units.
-		return expose.isSettable() && expose.valueMax > 0 ? CWBControl::Range : CWBControl::Generic;
+		return expose.isSettable() && expose.hasMax && expose.valueMax > 0
+			? CWBControl::Range : CWBControl::Generic;
 	}
 
 	return CWBControl::Text;

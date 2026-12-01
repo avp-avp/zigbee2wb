@@ -52,6 +52,15 @@ Numeric values are published as the `value` type with `units` (the dedicated typ
 binary values `switch`, everything else `text`. Metadata is published both as JSON in `.../meta`
 and as legacy `.../meta/<name>` subtopics.
 
+Temperature and relative humidity measurements default to one decimal place with
+`precision: 0.1`. Set `decimals` in the model's control rule to override the display
+format, including `0` for whole numbers. For writable controls, the step announced by
+Zigbee2MQTT determines `precision` when available.
+
+```json
+{"models": {"SENSOR_MODEL": {"controls": {"temperature": {"type": "value", "decimals": 0}}}}}
+```
+
 Tests live in `tests/test_<module>.cpp`; `tests/data/bridge_devices.json` is a sample
 `bridge/devices` payload.
 
