@@ -63,6 +63,7 @@ private:
 		Json::Value state;
 	};
 	Json::Value m_DeviceCatalog; // ready member definitions keyed by IEEE address
+	set<string> m_PhysicalNames; // catalog entries with an IEEE address, including devices being interviewed
 	Json::Value m_GroupCatalog;
 	string_map m_DeviceTitles; // Home Assistant name by IEEE address
 	string_map m_GroupTitles;  // Home Assistant name by group ID

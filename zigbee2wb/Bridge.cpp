@@ -92,6 +92,12 @@ void CBridge::dispatch(const string &topic, const string &payload, bool retained
 	if (topic == SYNC_TOPIC) {
 		if (!m_InventoryToken.empty() && payload == m_InventoryToken) {
 			m_InventoryToken.clear();
+			// A physical device can overwrite its predecessor's group marker
+			// while we wait for the Zigbee2MQTT catalogs.
+			for (const auto &owner : m_DriversOnBroker) {
+				if (owner.first != m_BridgeDevice.id() && owner.second.group && isOwnDevice(owner.second))
+					m_CleaningDevices.insert(owner.first);
+			}
 			syncGroups();
 		}
 		if (!m_SyncToken.empty() && payload == m_SyncToken)
@@ -228,22 +234,21 @@ void CBridge::onBridgeDevices(const string &payload)
 			complete = false;
 			continue;
 		}
-		if (!isReady(info))
-			continue;
-
+		const string name = info["friendly_name"].asString();
 		const string address = JsonString(info["ieee_address"]);
-		if (!address.empty())
+		if (!name.empty() && (!address.empty() || m_PhysicalNames.count(name)))
+			names.insert(name);
+		if (!address.empty() && isReady(info))
 			catalog[address] = info;
-		names.insert(JsonString(info["friendly_name"]));
 	}
 
 	// Only a complete snapshot can prove that a device was removed or renamed.
 	if (complete) {
-		for (const Json::Value &info : m_DeviceCatalog) {
-			const string name = JsonString(info["friendly_name"]);
+		for (const string &name : m_PhysicalNames) {
 			if (!names.count(name) && findDevice(name) && !m_Groups.count(name))
 				removeDevice(name);
 		}
+		m_PhysicalNames = std::move(names);
 		m_DeviceCatalog = std::move(catalog);
 		m_HaveDeviceCatalog = true;
 	}
@@ -578,7 +583,8 @@ void CBridge::onControlCommand(const string &wbDevice, const string &control, co
 
 	const string &name = i->second->name();
 	const bool isGroup = m_Groups.count(name) != 0;
-	if (isForeignDevice(wbDevice) || (isGroup && (retained || !m_InventoryToken.empty())) ||
+	if (isForeignDevice(wbDevice) ||
+		(isGroup && (retained || !m_InventoryToken.empty() || !m_HaveDeviceCatalog || m_GroupCatalog.isNull())) ||
 		(!isGroup && isCatalogGroup(name)))
 		return;
 
@@ -709,6 +715,7 @@ void CBridge::refresh()
 	m_Devices.clear();
 	m_Groups.clear();
 	m_DeviceCatalog = Json::Value();
+	m_PhysicalNames.clear();
 	m_HaveDeviceCatalog = false;
 	m_GroupCatalog = Json::Value();
 	m_PendingGroupStates.clear();
@@ -718,14 +725,15 @@ void CBridge::refresh()
 void CBridge::reconcileGroups(const map<string, CGroup> &discovered)
 {
 	m_ReconcileGroups = false;
-	for (const auto &owner : m_DriversOnBroker) {
-		if (owner.second.group && isOwnDevice(owner.second))
-			m_CleaningDevices.insert(owner.first);
-	}
-	// Older groups have no marker. Reconcile their controls when the name
-	// still appears in the current group catalog.
+	// Older groups have no marker. Reconcile their controls when their
+	// current group name does not conflict with a physical or reserved device.
 	for (const auto &entry : discovered) {
 		const string id = CWbDevice::MakeId(entry.first);
+		const auto device = m_DevicesByWbId.find(id);
+		if (id == m_BridgeDevice.id() ||
+			(device != m_DevicesByWbId.end() && !m_Groups.count(device->second->name())))
+			continue;
+
 		const auto owner = m_DriversOnBroker.find(id);
 		if (owner != m_DriversOnBroker.end() && isOwnDevice(owner->second))
 			m_CleaningDevices.insert(id);
@@ -766,7 +774,7 @@ void CBridge::finishCleanup()
 	if (!m_Refreshing) {
 		for (const string &id : m_CleaningDevices) {
 			const auto device = m_DevicesByWbId.find(id);
-			if (device == m_DevicesByWbId.end() || !m_Groups.count(device->second->name()))
+			if (device == m_DevicesByWbId.end())
 				continue;
 
 			CMqttMessages messages;
@@ -784,8 +792,7 @@ void CBridge::finishCleanup()
 		if (!m_Refreshing) {
 			const auto device = m_DevicesByWbId.find(id);
 			if (device != m_DevicesByWbId.end()) {
-				// A physical device can take a group's old id during discovery.
-				if (!m_Groups.count(device->second->name()) || keepTopics[id].count(topic))
+				if (keepTopics[id].count(topic))
 					continue;
 
 				const string controls = "/devices/" + id + "/controls/";
