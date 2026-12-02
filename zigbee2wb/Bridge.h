@@ -70,6 +70,7 @@ private:
 	map<string, CGroup> m_Groups; // registered groups by friendly name
 	map<string, Json::Value> m_PendingGroupStates; // partial reports received before discovery
 	bool m_ReconcileGroups = false;
+	bool m_AwaitingRouteValidation = false;
 	bool m_HaveDeviceCatalog = false;
 	string m_InventoryToken;
 

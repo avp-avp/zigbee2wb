@@ -52,6 +52,7 @@ void CBridge::onConnect()
 
 	m_InventoryToken = sendSync();
 	m_ReconcileGroups = true;
+	m_AwaitingRouteValidation = !m_Devices.empty();
 	m_HaveDeviceCatalog = false;
 	m_GroupCatalog = Json::Value();
 
@@ -238,8 +239,16 @@ void CBridge::onBridgeDevices(const string &payload)
 		const string address = JsonString(info["ieee_address"]);
 		if (!name.empty() && (!address.empty() || m_PhysicalNames.count(name)))
 			names.insert(name);
-		if (!address.empty() && isReady(info))
-			catalog[address] = info;
+		if (!address.empty()) {
+			if (isReady(info)) {
+				catalog[address] = info;
+			}
+			else if (m_DeviceCatalog.isMember(address)) {
+				// A repeated interview may omit the last working definition.
+				catalog[address] = m_DeviceCatalog[address];
+				catalog[address]["friendly_name"] = name;
+			}
+		}
 	}
 
 	// Only a complete snapshot can prove that a device was removed or renamed.
@@ -413,7 +422,8 @@ void CBridge::syncGroups()
 		group.exposes = GroupExposes(info, m_DeviceCatalog, m_Settings.actionFields);
 	}
 
-	if (m_ReconcileGroups)
+	const bool reconcile = m_ReconcileGroups;
+	if (reconcile)
 		reconcileGroups(discovered);
 
 	for (auto current = m_Groups.begin(); current != m_Groups.end();) {
@@ -427,10 +437,15 @@ void CBridge::syncGroups()
 		const string &name = entry.first;
 		CGroup &group = entry.second;
 		const auto previous = m_Groups.find(name);
-		if (isForeignDevice(CWbDevice::MakeId(name)))
+		const string wbId = CWbDevice::MakeId(name);
+		if (isForeignDevice(wbId))
 			continue;
-		if (previous != m_Groups.end() && previous->second.exposes == group.exposes)
+		if (previous != m_Groups.end() && previous->second.exposes == group.exposes) {
+			const auto owner = m_DriversOnBroker.find(wbId);
+			if (reconcile && (owner == m_DriversOnBroker.end() || !owner->second.group))
+				publishDevice(m_Devices.at(name)->wbDevice());
 			continue;
+		}
 
 		unique_ptr<CZigbeeDevice> device(new CZigbeeDevice(name, group.exposes, NULL, {}, true));
 		device->wbDevice().setTitle(EntityTitle(m_GroupTitles, to_string(group.id), name));
@@ -466,6 +481,7 @@ void CBridge::syncGroups()
 		if (!discovered.count(next->first) || isForeignDevice(CWbDevice::MakeId(next->first)))
 			m_PendingGroupStates.erase(next);
 	}
+	m_AwaitingRouteValidation = false;
 }
 
 void CBridge::removeDevice(string name, const set<string> &keepTopics)
@@ -581,11 +597,11 @@ void CBridge::onControlCommand(const string &wbDevice, const string &control, co
 		return;
 	}
 
+	if (retained || m_AwaitingRouteValidation || isForeignDevice(wbDevice))
+		return;
+
 	const string &name = i->second->name();
-	const bool isGroup = m_Groups.count(name) != 0;
-	if (isForeignDevice(wbDevice) ||
-		(isGroup && (retained || !m_InventoryToken.empty() || !m_HaveDeviceCatalog || m_GroupCatalog.isNull())) ||
-		(!isGroup && isCatalogGroup(name)))
+	if (!m_Groups.count(name) && isCatalogGroup(name))
 		return;
 
 	string request;
@@ -698,6 +714,7 @@ void CBridge::refresh()
 	cancelCleanup();
 	m_InventoryToken.clear();
 	m_ReconcileGroups = false;
+	m_AwaitingRouteValidation = false;
 	if (!isForeignDevice(m_BridgeDevice.id()))
 		m_CleaningDevices.insert(m_BridgeDevice.id());
 	for (const auto &owner : m_DriversOnBroker) {
@@ -797,9 +814,22 @@ void CBridge::finishCleanup()
 
 				const string controls = "/devices/" + id + "/controls/";
 				if (topic.compare(0, controls.size(), controls) == 0) {
-					const string control = topic.substr(controls.size());
-					if (device->second->wbDevice().hasControl(control))
+					const string path = topic.substr(controls.size());
+					const size_t suffix = path.find('/');
+					const string control = path.substr(0, suffix);
+					const bool hasControl = device->second->wbDevice().hasControl(control);
+					if (suffix == string::npos && hasControl)
 						continue;
+
+					// Read-only group controls are created after their first report.
+					const auto group = m_Groups.find(device->second->name());
+					if (group != m_Groups.end() && !hasControl &&
+						(suffix == string::npos || path.compare(suffix, string::npos, "/meta") == 0 ||
+							path.compare(suffix, 6, "/meta/") == 0)) {
+						const auto expose = group->second.exposes.find(control);
+						if (expose != group->second.exposes.end() && expose->second.isPublished() && !expose->second.isSettable())
+							continue;
+					}
 				}
 			}
 		}
