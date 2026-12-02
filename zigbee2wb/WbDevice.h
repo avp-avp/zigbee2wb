@@ -45,11 +45,12 @@ class CWbDevice
 	typedef map<string, CWbControl> CControls;
 
 	string m_Id, m_Title, m_Driver;
+	bool m_IsGroup;
 	CControls m_Controls;
 
 public:
 	// The title is what the user sees; the id is used in topics.
-	CWbDevice(const string &id, const string &title);
+	CWbDevice(const string &id, const string &title, bool isGroup = false);
 
 	// Makes a topic-safe device id out of an arbitrary name.
 	static string MakeId(const string &name);

@@ -34,6 +34,11 @@ CZigbeeDevice *CBridge::findDevice(const string &name) const
 
 void CBridge::onConnect()
 {
+	if (m_Refreshing)
+		m_CleanupTopics.clear();
+	else
+		cancelCleanup();
+	m_DriversOnBroker.clear();
 	m_Transport->subscribe(SYNC_TOPIC);
 	m_Transport->subscribe(DeviceDriverFilter());
 	m_Transport->subscribe(DeviceMetaFilter());
@@ -44,6 +49,11 @@ void CBridge::onConnect()
 		beginCleanup();
 		return;
 	}
+
+	m_InventoryToken = sendSync();
+	m_ReconcileGroups = true;
+	m_HaveDeviceCatalog = false;
+	m_GroupCatalog = Json::Value();
 
 	for_each_const(CDevices, m_Devices, device)
 		subscribeToCommands(device->second->wbDevice());
@@ -80,16 +90,22 @@ void CBridge::onMessage(const string &topic, const string &payload, bool retaine
 void CBridge::dispatch(const string &topic, const string &payload, bool retained)
 {
 	if (topic == SYNC_TOPIC) {
-		if (m_Refreshing && payload == m_SyncToken)
+		if (!m_InventoryToken.empty() && payload == m_InventoryToken) {
+			m_InventoryToken.clear();
+			syncGroups();
+		}
+		if (!m_SyncToken.empty() && payload == m_SyncToken)
 			finishCleanup();
 		return;
 	}
 
 	CTopic parsed = ParseTopic(m_Settings.baseTopic, topic);
 
+	if (!m_SyncToken.empty() && retained && !payload.empty() && m_CleaningDevices.count(WbDeviceOf(topic)))
+		m_CleanupTopics.insert(topic);
+
 	if (m_Refreshing) {
 		// Nothing is created until the broker is clean, see beginCleanup().
-		cleanUp(topic, payload, retained);
 		trackDriver(parsed, payload);
 		return;
 	}
@@ -101,7 +117,7 @@ void CBridge::dispatch(const string &topic, const string &payload, bool retained
 	case CTopic::BridgeInfo:     onBridgeInfo(payload); break;
 	case CTopic::BridgeDevices:  onBridgeDevices(payload); break;
 	case CTopic::BridgeGroups:   onBridgeGroups(payload); break;
-	case CTopic::DeviceState:    onDeviceState(parsed.device, payload, retained); break;
+	case CTopic::DeviceState:    onDeviceState(parsed.device, payload); break;
 	case CTopic::ControlCommand: onControlCommand(parsed.device, parsed.control, payload, retained); break;
 	case CTopic::DeviceDriver:
 	case CTopic::DeviceMeta:     trackDriver(parsed, payload); break;
@@ -204,19 +220,43 @@ void CBridge::onBridgeDevices(const string &payload)
 	if (!devices.isArray())
 		return;
 
-	m_DeviceCatalog = Json::Value(Json::objectValue);
+	Json::Value catalog(Json::objectValue);
+	set<string> names;
+	bool complete = true;
+	for (const Json::Value &info : devices) {
+		if (!info.isObject() || !info["friendly_name"].isString()) {
+			complete = false;
+			continue;
+		}
+		if (!isReady(info))
+			continue;
+
+		const string address = JsonString(info["ieee_address"]);
+		if (!address.empty())
+			catalog[address] = info;
+		names.insert(JsonString(info["friendly_name"]));
+	}
+
+	// Only a complete snapshot can prove that a device was removed or renamed.
+	if (complete) {
+		for (const Json::Value &info : m_DeviceCatalog) {
+			const string name = JsonString(info["friendly_name"]);
+			if (!names.count(name) && findDevice(name) && !m_Groups.count(name))
+				removeDevice(name);
+		}
+		m_DeviceCatalog = std::move(catalog);
+		m_HaveDeviceCatalog = true;
+	}
+
 	for (const Json::Value &info : devices) {
 		if (!info.isObject() || !isReady(info))
 			continue;
 
 		const string address = JsonString(info["ieee_address"]);
-		if (!address.empty())
-			m_DeviceCatalog[address] = info;
-
 		const string name = JsonString(info["friendly_name"]);
 		auto existing = m_DevicesByWbId.find(CWbDevice::MakeId(name));
 		if (existing != m_DevicesByWbId.end() && m_Groups.count(existing->second->name()))
-			removeGroup(existing->second->name());
+			removeDevice(existing->second->name());
 		if (CZigbeeDevice *device = findDevice(name))
 			updateDeviceTitle(device->wbDevice(), EntityTitle(m_DeviceTitles, address, name));
 		else
@@ -298,6 +338,19 @@ static void AddGroupScenes(const Json::Value &scenes, CExposeMap &exposes)
 		exposes[recall.name] = std::move(recall);
 }
 
+// Zigbee2MQTT advertises member access, but no group access flags. Only
+// enable standard commands whose converters accept a group destination.
+static bool SupportsGroupSet(const CExpose &expose)
+{
+	if (expose.name == "state")
+		return (expose.type == "binary" && expose.jsonOn == "ON" && expose.jsonOff == "OFF") ||
+			(expose.type == "enum" && find(expose.values.begin(), expose.values.end(), Json::Value("OPEN")) != expose.values.end() &&
+				find(expose.values.begin(), expose.values.end(), Json::Value("CLOSE")) != expose.values.end());
+
+	return expose.type == "numeric" && (expose.name == "brightness" ||
+		expose.name == "color_temp" || expose.name == "position");
+}
+
 static CExposeMap GroupExposes(const Json::Value &group, const Json::Value &devices, const string_vector &actionFields)
 {
 	CExposeMap exposes;
@@ -320,8 +373,14 @@ static CExposeMap GroupExposes(const Json::Value &group, const Json::Value &devi
 				find(actionFields.begin(), actionFields.end(), entry.first) != actionFields.end())
 				continue;
 
-			auto inserted = exposes.emplace(entry);
-			if (!inserted.second && !MergeGroupExpose(inserted.first->second, entry.second)) {
+			CExpose expose = entry.second;
+			if (!SupportsGroupSet(expose))
+				expose.access &= ~CExpose::AccessSet;
+			if (!expose.isSettable() && !expose.isPublished())
+				continue;
+
+			auto inserted = exposes.emplace(entry.first, expose);
+			if (!inserted.second && !MergeGroupExpose(inserted.first->second, expose)) {
 				exposes.erase(inserted.first);
 				conflicts.insert(entry.first);
 			}
@@ -335,7 +394,7 @@ static CExposeMap GroupExposes(const Json::Value &group, const Json::Value &devi
 
 void CBridge::syncGroups()
 {
-	if (m_DeviceCatalog.isNull() || m_GroupCatalog.isNull())
+	if (!m_HaveDeviceCatalog || m_GroupCatalog.isNull() || !m_InventoryToken.empty())
 		return;
 
 	map<string, CGroup> discovered;
@@ -349,26 +408,22 @@ void CBridge::syncGroups()
 		group.exposes = GroupExposes(info, m_DeviceCatalog, m_Settings.actionFields);
 	}
 
+	if (m_ReconcileGroups)
+		reconcileGroups(discovered);
+
 	for (auto current = m_Groups.begin(); current != m_Groups.end();) {
 		auto next = discovered.find(current->first);
 		auto previous = current++;
 		if (next == discovered.end() || next->second.id != previous->second.id)
-			removeGroup(previous->first);
+			removeDevice(previous->first);
 	}
 
 	for (auto &entry : discovered) {
 		const string &name = entry.first;
 		CGroup &group = entry.second;
 		const auto previous = m_Groups.find(name);
-		const bool newGroup = previous == m_Groups.end();
-		const string wbId = CWbDevice::MakeId(name);
-		auto owner = m_DriversOnBroker.find(wbId);
-		if (owner != m_DriversOnBroker.end() &&
-			(!owner->second.fromMeta.empty() || !owner->second.fromTopic.empty()) && !isOwnDevice(owner->second)) {
-			if (previous != m_Groups.end())
-				removeGroup(name);
+		if (isForeignDevice(CWbDevice::MakeId(name)))
 			continue;
-		}
 		if (previous != m_Groups.end() && previous->second.exposes == group.exposes)
 			continue;
 
@@ -389,34 +444,32 @@ void CBridge::syncGroups()
 			device->wbDevice().describe(messages);
 			for (const CMqttMessage &message : messages)
 				keepTopics.insert(message.topic);
-			removeGroup(name, keepTopics);
+			removeDevice(name, keepTopics);
 		}
 
 		if (addDevice(std::move(device))) {
-			if (newGroup) {
-				// Remove the control retained by older versions for this group.
-				const string topic = "/devices/" + wbId + "/controls/" + CZigbeeDevice::LAST_SEEN;
-				for (const char *suffix : {"", "/meta/type", "/meta/readonly", "/meta/order", "/meta"})
-					m_Transport->publish(topic + suffix, "", true);
-			}
 			m_Groups.emplace(name, std::move(group));
 			auto pending = m_PendingGroupStates.find(name);
-			if (pending != m_PendingGroupStates.end())
-				onMessage(m_Settings.baseTopic + "/" + name, pending->second, true);
+			if (pending != m_PendingGroupStates.end()) {
+				onMessage(m_Settings.baseTopic + "/" + name, ToJson(pending->second), false);
+				m_PendingGroupStates.erase(pending);
+			}
 		}
 	}
-	m_PendingGroupStates.clear();
+	for (auto pending = m_PendingGroupStates.begin(); pending != m_PendingGroupStates.end();) {
+		auto next = pending++;
+		if (!discovered.count(next->first) || isForeignDevice(CWbDevice::MakeId(next->first)))
+			m_PendingGroupStates.erase(next);
+	}
 }
 
-void CBridge::removeGroup(string name, const set<string> &keepTopics)
+void CBridge::removeDevice(string name, const set<string> &keepTopics)
 {
 	CWbDevice &device = m_Devices.at(name)->wbDevice();
 	const string &wbId = device.id();
 	m_Transport->unsubscribe(ControlCommandFilter(wbId));
 
-	auto owner = m_DriversOnBroker.find(wbId);
-	if (owner == m_DriversOnBroker.end() || isOwnDevice(owner->second) ||
-		(owner->second.fromMeta.empty() && owner->second.fromTopic.empty())) {
+	if (!isForeignDevice(wbId)) {
 		CMqttMessages messages;
 		device.describe(messages);
 		for (const CMqttMessage &message : messages) {
@@ -447,7 +500,7 @@ void CBridge::addDevice(const Json::Value &info)
 bool CBridge::addDevice(unique_ptr<CZigbeeDevice> device)
 {
 	const string &wbId = device->wbDevice().id();
-	if (wbId == m_BridgeDevice.id() || m_DevicesByWbId.count(wbId)) {
+	if (wbId == m_BridgeDevice.id() || m_DevicesByWbId.count(wbId) || isForeignDevice(wbId)) {
 		m_Log->Printf(1, "Device %s skipped: /devices/%s is already taken", device->name().c_str(), wbId.c_str());
 		return false;
 	}
@@ -460,32 +513,46 @@ bool CBridge::addDevice(unique_ptr<CZigbeeDevice> device)
 	return true;
 }
 
-void CBridge::onDeviceState(const string &name, const string &payload, bool retained)
+static void MergeGroupState(Json::Value &state, const Json::Value &report)
+{
+	for (const string &property : report.getMemberNames()) {
+		const Json::Value &value = report[property];
+		if (property != "last_seen" && !value.isArray() && !value.isObject())
+			state[property] = value;
+	}
+}
+
+bool CBridge::isCatalogGroup(const string &name) const
+{
+	return any_of(m_GroupCatalog.begin(), m_GroupCatalog.end(), [&](const Json::Value &group) {
+		return group["id"].asUInt() != 901 && group["friendly_name"].asString() == name;
+	});
+}
+
+void CBridge::onDeviceState(const string &name, const string &payload)
 {
 	if (payload.empty())
 		return;
 
 	CZigbeeDevice *device = findDevice(name);
-	if (!device) {
-		if (retained && (m_DeviceCatalog.isNull() || m_GroupCatalog.isNull()))
-			m_PendingGroupStates[name] = payload;
+	auto group = m_Groups.find(name);
+	if (!device || (group == m_Groups.end() && isCatalogGroup(name))) {
+		if ((m_GroupCatalog.isNull() || isCatalogGroup(name)) && !isForeignDevice(CWbDevice::MakeId(name))) {
+			const Json::Value report = ParseJson(payload);
+			if (report.isObject())
+				MergeGroupState(m_PendingGroupStates[name], report);
+		}
 		return;
 	}
 
 	const Json::Value state = ParseJson(payload);
-	auto group = m_Groups.find(name);
-	const long long now = m_Clock();
 	if (group != m_Groups.end()) {
 		if (!state.isObject())
 			return;
-		for (const string &property : state.getMemberNames()) {
-			const Json::Value &value = state[property];
-			if (property != "last_seen" && !value.isArray() && !value.isObject())
-				group->second.state[property] = value;
-		}
+		MergeGroupState(group->second.state, state);
 	}
 
-	if (device->applyState(state, payload, now))
+	if (device->applyState(state, payload, m_Clock()))
 		publishDevice(device->wbDevice());
 
 	publishChanges();
@@ -494,7 +561,7 @@ void CBridge::onDeviceState(const string &name, const string &payload, bool reta
 void CBridge::onControlCommand(const string &wbDevice, const string &control, const string &payload, bool retained)
 {
 	if (wbDevice == m_BridgeDevice.id()) {
-		if (control == REFRESH)
+		if (control == REFRESH && !retained)
 			refresh();
 		else if (control == "permit_join" && !retained && (payload == "0" || payload == "1")) {
 			m_Transport->publish(m_Settings.baseTopic + "/bridge/request/permit_join",
@@ -509,7 +576,10 @@ void CBridge::onControlCommand(const string &wbDevice, const string &control, co
 		return;
 	}
 
-	if (retained && m_Groups.count(i->second->name()))
+	const string &name = i->second->name();
+	const bool isGroup = m_Groups.count(name) != 0;
+	if (isForeignDevice(wbDevice) || (isGroup && (retained || !m_InventoryToken.empty())) ||
+		(!isGroup && isCatalogGroup(name)))
 		return;
 
 	string request;
@@ -566,31 +636,34 @@ void CBridge::publish(const CMqttMessages &messages)
 	}
 }
 
-// Driver name from the JSON metadata of a device; empty when there is none.
-static string DriverFromMeta(const string &payload)
-{
-	if (payload.empty())
-		return "";
-
-	try
-	{
-		Json::Value meta = ParseJson(payload);
-		return meta.isObject() ? JsonString(meta["driver"]) : "";
-	}
-	catch (CHaException &)
-	{
-		return "";
-	}
-}
-
-// Remembers the drivers of the devices on the broker, to know which of them
-// were published by this service - including the ones left by its previous runs.
+// Remembers the owners and group markers announced on the broker.
 void CBridge::trackDriver(const CTopic &topic, const string &payload)
 {
-	if (topic.kind == CTopic::DeviceMeta)
-		m_DriversOnBroker[topic.device].fromMeta = DriverFromMeta(payload);
-	else if (topic.kind == CTopic::DeviceDriver)
+	if (topic.kind == CTopic::DeviceMeta) {
+		CDriverInfo &driver = m_DriversOnBroker[topic.device];
+		driver.fromMeta.clear();
+		driver.group = false;
+		try {
+			const Json::Value meta = payload.empty() ? Json::Value() : ParseJson(payload);
+			if (meta.isObject()) {
+				driver.fromMeta = JsonString(meta["driver"]);
+				driver.group = driver.fromMeta == CWbDevice::DriverName() && meta["zigbee_group"] == Json::Value(true);
+			}
+		}
+		catch (CHaException &) {
+			// Malformed metadata falls back to the legacy driver topic.
+		}
+	}
+	else if (topic.kind == CTopic::DeviceDriver) {
 		m_DriversOnBroker[topic.device].fromTopic = payload;
+	}
+	else {
+		return;
+	}
+
+	const auto device = m_DevicesByWbId.find(topic.device);
+	if (device != m_DevicesByWbId.end() && m_Groups.count(device->second->name()) && isForeignDevice(topic.device))
+		removeDevice(device->second->name());
 }
 
 // The JSON metadata is what the conventions define, so it wins; the subtopic is
@@ -601,6 +674,13 @@ bool CBridge::isOwnDevice(const CDriverInfo &driver) const
 	return name == CWbDevice::DriverName();
 }
 
+bool CBridge::isForeignDevice(const string &id) const
+{
+	const auto owner = m_DriversOnBroker.find(id);
+	return owner != m_DriversOnBroker.end() &&
+		(!owner->second.fromMeta.empty() || !owner->second.fromTopic.empty()) && !isOwnDevice(owner->second);
+}
+
 void CBridge::refresh()
 {
 	if (m_Refreshing)
@@ -609,15 +689,19 @@ void CBridge::refresh()
 	m_Log->Printf(1, "Refresh: removing all %s devices", CWbDevice::DriverName());
 	m_Refreshing = true;
 
-	m_CleaningDevices.clear();
-	m_CleaningDevices.insert(m_BridgeDevice.id());
-	for (map<string, CDriverInfo>::const_iterator i = m_DriversOnBroker.begin(); i != m_DriversOnBroker.end(); i++) {
-		if (isOwnDevice(i->second))
-			m_CleaningDevices.insert(i->first);
+	cancelCleanup();
+	m_InventoryToken.clear();
+	m_ReconcileGroups = false;
+	if (!isForeignDevice(m_BridgeDevice.id()))
+		m_CleaningDevices.insert(m_BridgeDevice.id());
+	for (const auto &owner : m_DriversOnBroker) {
+		if (isOwnDevice(owner.second))
+			m_CleaningDevices.insert(owner.first);
 	}
 	for_each_const(CDevices, m_Devices, device) {
 		const string &wbId = device->second->wbDevice().id();
-		m_CleaningDevices.insert(wbId);
+		if (!isForeignDevice(wbId))
+			m_CleaningDevices.insert(wbId);
 		m_Transport->unsubscribe(ControlCommandFilter(wbId));
 	}
 
@@ -625,46 +709,102 @@ void CBridge::refresh()
 	m_Devices.clear();
 	m_Groups.clear();
 	m_DeviceCatalog = Json::Value();
+	m_HaveDeviceCatalog = false;
 	m_GroupCatalog = Json::Value();
 	m_PendingGroupStates.clear();
 	beginCleanup();
 }
 
-// A retained topic is removed by publishing an empty retained message to it, but
-// first the topics have to be found: subscribing to a device makes the broker send
-// everything it stores for it. MQTT does not tell when that list ends, so a marker
-// is published right after the subscriptions; the broker handles the requests of
-// one client in order, therefore the marker comes back after the last stored message.
-void CBridge::beginCleanup()
+void CBridge::reconcileGroups(const map<string, CGroup> &discovered)
 {
-	for_each_const(set<string>, m_CleaningDevices, device)
-		m_Transport->subscribe(DeviceFilter(*device));
-
-	char token[64];
-	snprintf(token, sizeof(token), "%lld-%d", m_Clock(), ++m_SyncCounter);
-	m_SyncToken = token;
-	m_Transport->publish(SYNC_TOPIC, m_SyncToken, false);
+	m_ReconcileGroups = false;
+	for (const auto &owner : m_DriversOnBroker) {
+		if (owner.second.group && isOwnDevice(owner.second))
+			m_CleaningDevices.insert(owner.first);
+	}
+	// Older groups have no marker. Reconcile their controls when the name
+	// still appears in the current group catalog.
+	for (const auto &entry : discovered) {
+		const string id = CWbDevice::MakeId(entry.first);
+		const auto owner = m_DriversOnBroker.find(id);
+		if (owner != m_DriversOnBroker.end() && isOwnDevice(owner->second))
+			m_CleaningDevices.insert(id);
+	}
+	if (!m_CleaningDevices.empty())
+		beginCleanup();
 }
 
-void CBridge::cleanUp(const string &topic, const string &payload, bool retained)
+string CBridge::sendSync()
 {
-	// Only stored messages are removed; an empty payload is the echo of a removal.
-	if (!retained || payload.empty() || !m_CleaningDevices.count(WbDeviceOf(topic)))
-		return;
+	char token[64];
+	snprintf(token, sizeof(token), "%lld-%d", m_Clock(), ++m_SyncCounter);
+	m_Transport->publish(SYNC_TOPIC, token, false);
+	return token;
+}
 
-	m_Log->Printf(5, "remove %s", topic.c_str());
-	m_Transport->publish(topic, "", true);
+// MQTT does not delimit retained replay. The marker follows the replay for
+// these subscriptions and lets us check the owner before removing any topic.
+void CBridge::beginCleanup()
+{
+	for (const string &id : m_CleaningDevices)
+		m_Transport->subscribe(DeviceFilter(id));
+	m_SyncToken = sendSync();
+}
+
+void CBridge::cancelCleanup()
+{
+	for (const string &id : m_CleaningDevices)
+		m_Transport->unsubscribe(DeviceFilter(id));
+	m_CleaningDevices.clear();
+	m_CleanupTopics.clear();
+	m_SyncToken.clear();
 }
 
 void CBridge::finishCleanup()
 {
-	for_each_const(set<string>, m_CleaningDevices, device)
-		m_Transport->unsubscribe(DeviceFilter(*device));
+	map<string, set<string>> keepTopics;
+	if (!m_Refreshing) {
+		for (const string &id : m_CleaningDevices) {
+			const auto device = m_DevicesByWbId.find(id);
+			if (device == m_DevicesByWbId.end() || !m_Groups.count(device->second->name()))
+				continue;
 
-	m_Log->Printf(1, "Refresh: %d devices removed, creating them anew", (int)m_CleaningDevices.size());
-	m_CleaningDevices.clear();
+			CMqttMessages messages;
+			device->second->wbDevice().describe(messages);
+			for (const CMqttMessage &message : messages)
+				keepTopics[id].insert(message.topic);
+		}
+	}
+
+	for (const string &topic : m_CleanupTopics) {
+		const string id = WbDeviceOf(topic);
+		if (isForeignDevice(id))
+			continue;
+
+		if (!m_Refreshing) {
+			const auto device = m_DevicesByWbId.find(id);
+			if (device != m_DevicesByWbId.end()) {
+				// A physical device can take a group's old id during discovery.
+				if (!m_Groups.count(device->second->name()) || keepTopics[id].count(topic))
+					continue;
+
+				const string controls = "/devices/" + id + "/controls/";
+				if (topic.compare(0, controls.size(), controls) == 0) {
+					const string control = topic.substr(controls.size());
+					if (device->second->wbDevice().hasControl(control))
+						continue;
+				}
+			}
+		}
+		m_Transport->publish(topic, "", true);
+	}
+
+	cancelCleanup();
+	if (!m_Refreshing)
+		return;
+
 	m_Refreshing = false;
-
-	publishDevice(m_BridgeDevice);
+	if (!isForeignDevice(m_BridgeDevice.id()))
+		publishDevice(m_BridgeDevice);
 	subscribeToZigbee();
 }

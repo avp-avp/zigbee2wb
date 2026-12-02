@@ -28,7 +28,7 @@ also continues to identify the device in MQTT topics.
 ## Zigbee groups
 
 Create and manage groups in Zigbee2MQTT. Each group appears as a device in Wiren Board.
-Writable scalar controls, such as a switch or a dimmer, are discovered from member
+Supported group commands, such as switching and dimming, are discovered from member
 endpoints and can be used before the first state report. Commands go to the
 group's Zigbee2MQTT `/set` topic. Displayed values come from the group state
 published by Zigbee2MQTT. Groups with saved scenes also have a `scene_recall` dropdown.

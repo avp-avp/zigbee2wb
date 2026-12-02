@@ -12,8 +12,8 @@ const char *CWbDevice::DriverName()
 	return PACKAGE_NAME;
 }
 
-CWbDevice::CWbDevice(const string &id, const string &title)
-	:m_Id(id), m_Title(title), m_Driver(DriverName())
+CWbDevice::CWbDevice(const string &id, const string &title, bool isGroup)
+	:m_Id(id), m_Title(title), m_Driver(DriverName()), m_IsGroup(isGroup)
 {
 }
 
@@ -93,6 +93,8 @@ void CWbDevice::describeDevice(CMqttMessages &messages) const
 	Json::Value deviceMeta(Json::objectValue);
 	deviceMeta["driver"] = m_Driver;
 	deviceMeta["title"] = Title(m_Title);
+	if (m_IsGroup)
+		deviceMeta["zigbee_group"] = true;
 	messages.push_back(CMqttMessage(base + "/meta", ToJson(deviceMeta), true));
 	// Subtopics duplicate the JSON for software that follows the old conventions.
 	messages.push_back(CMqttMessage(base + "/meta/name", m_Title, true));

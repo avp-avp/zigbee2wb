@@ -78,22 +78,25 @@ TEST_CASE_FIXTURE(CRefreshFixture, "the refresh button starts the cleanup of own
 
 TEST_CASE_FIXTURE(CRefreshFixture, "stored topics of own devices are removed") {
 	pressRefresh();
+	const string marker = mqtt.payload(CBridge::SYNC_TOPIC);
 	mqtt.clear();
 
 	bridge.onMessage("/devices/socket/meta", "{\"driver\":\"zigbee2wb\"}", true);
 	bridge.onMessage("/devices/socket/controls/state", "1", true);
 	bridge.onMessage("/devices/socket/controls/state/meta/max", "100", true);
 	bridge.onMessage("/devices/zigbee/controls/log", "old error", true);
+	CHECK(mqtt.published.empty());
+	bridge.onMessage(CBridge::SYNC_TOPIC, marker);
 
 	CHECK(wasRemoved("/devices/socket/meta"));
 	CHECK(wasRemoved("/devices/socket/controls/state"));
 	CHECK(wasRemoved("/devices/socket/controls/state/meta/max"));
 	CHECK(wasRemoved("/devices/zigbee/controls/log"));
-	CHECK(mqtt.published.size() == 4);
 }
 
 TEST_CASE_FIXTURE(CRefreshFixture, "only stored messages of the devices being cleaned are removed") {
 	pressRefresh();
+	const string marker = mqtt.payload(CBridge::SYNC_TOPIC);
 	mqtt.clear();
 
 	SUBCASE("devices of other drivers are left alone") {
@@ -109,7 +112,9 @@ TEST_CASE_FIXTURE(CRefreshFixture, "only stored messages of the devices being cl
 	SUBCASE("zigbee2mqtt topics are not touched") {
 		bridge.onMessage("zigbee2mqtt/bridge/info", "{\"log_level\":\"info\"}", true);
 	}
-	CHECK(mqtt.published.empty());
+	bridge.onMessage(CBridge::SYNC_TOPIC, marker);
+	for (const CPublished &message : mqtt.published)
+		CHECK_FALSE((message.retain && message.payload.empty()));
 }
 
 TEST_CASE_FIXTURE(CRefreshFixture, "devices left by previous runs are removed too") {
@@ -122,6 +127,7 @@ TEST_CASE_FIXTURE(CRefreshFixture, "devices left by previous runs are removed to
 	CHECK_FALSE(mqtt.isSubscribed("/devices/wb-gpio/#"));
 
 	bridge.onMessage("/devices/removed_long_ago/controls/temperature/meta/type", "temperature", true);
+	deliverMarker();
 	CHECK(wasRemoved("/devices/removed_long_ago/controls/temperature/meta/type"));
 }
 

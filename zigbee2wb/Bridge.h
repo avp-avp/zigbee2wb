@@ -67,14 +67,18 @@ private:
 	string_map m_DeviceTitles; // Home Assistant name by IEEE address
 	string_map m_GroupTitles;  // Home Assistant name by group ID
 	map<string, CGroup> m_Groups; // registered groups by friendly name
-	map<string, string> m_PendingGroupStates; // retained state received before discovery
+	map<string, Json::Value> m_PendingGroupStates; // partial reports received before discovery
+	bool m_ReconcileGroups = false;
+	bool m_HaveDeviceCatalog = false;
+	string m_InventoryToken;
 
 	// Refresh state
 	// Driver of a device on the broker as told by its JSON metadata and by the
 	// legacy meta/driver subtopic; empty when not published.
-	struct CDriverInfo { string fromMeta, fromTopic; };
+	struct CDriverInfo { string fromMeta, fromTopic; bool group = false; };
 	map<string, CDriverInfo> m_DriversOnBroker;
-	set<string> m_CleaningDevices;      // ids being removed from the broker
+	set<string> m_CleaningDevices;
+	set<string> m_CleanupTopics;       // retained topics collected before the marker
 	bool m_Refreshing;
 	string m_SyncToken;
 	int m_SyncCounter;
@@ -83,8 +87,11 @@ private:
 	void trackDriver(const CTopic &topic, const string &payload);
 	// Whether the device on the broker was published by this service.
 	bool isOwnDevice(const CDriverInfo &driver) const;
+	bool isForeignDevice(const string &id) const;
+	string sendSync();
 	void beginCleanup();
-	void cleanUp(const string &topic, const string &payload, bool retained);
+	void cancelCleanup();
+	void reconcileGroups(const map<string, CGroup> &discovered);
 	void finishCleanup();
 	void subscribeToZigbee();
 
@@ -94,8 +101,9 @@ private:
 	void onBridgeDevices(const string &payload);
 	void onBridgeGroups(const string &payload);
 	void syncGroups();
-	void removeGroup(string name, const set<string> &keepTopics = {});
-	void onDeviceState(const string &device, const string &payload, bool retained);
+	void removeDevice(string name, const set<string> &keepTopics = {});
+	bool isCatalogGroup(const string &name) const;
+	void onDeviceState(const string &device, const string &payload);
 	void onControlCommand(const string &wbDevice, const string &control, const string &payload, bool retained);
 
 	static bool isReady(const Json::Value &info);

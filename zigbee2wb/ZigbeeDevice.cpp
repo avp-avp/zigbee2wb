@@ -13,7 +13,7 @@ const char *CZigbeeDevice::RAW = "raw";
 
 CZigbeeDevice::CZigbeeDevice(const string &name, const CExposeMap &exposes,
 	const CModelTemplate *modelTemplate, const string_vector &actionFields, bool isGroup)
-	:m_Name(name), m_WbDevice(CWbDevice::MakeId(name), name), m_Exposes(exposes),
+	:m_Name(name), m_WbDevice(CWbDevice::MakeId(name), name, isGroup), m_Exposes(exposes),
 	m_ActionFields(actionFields), m_JsonControl(false)
 {
 	if (modelTemplate) {
