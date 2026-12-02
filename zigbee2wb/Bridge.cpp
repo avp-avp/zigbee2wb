@@ -36,8 +36,10 @@ void CBridge::onConnect()
 {
 	if (m_Refreshing)
 		m_CleanupTopics.clear();
-	else
+	else {
 		cancelCleanup();
+		m_CleaningDevices = m_RemovedGroupIds;
+	}
 	m_DriversOnBroker.clear();
 	m_Transport->subscribe(SYNC_TOPIC);
 	m_Transport->subscribe(DeviceDriverFilter());
@@ -459,12 +461,7 @@ void CBridge::syncGroups()
 				device->applyState(group.state, "", 0);
 			}
 
-			set<string> keepTopics;
-			CMqttMessages messages;
-			device->wbDevice().describe(messages);
-			for (const CMqttMessage &message : messages)
-				keepTopics.insert(message.topic);
-			removeDevice(name, keepTopics);
+			removeDevice(name, true);
 		}
 
 		if (addDevice(std::move(device))) {
@@ -484,18 +481,31 @@ void CBridge::syncGroups()
 	m_AwaitingRouteValidation = false;
 }
 
-void CBridge::removeDevice(string name, const set<string> &keepTopics)
+void CBridge::removeDevice(string name, bool keepGroupValues)
 {
 	CWbDevice &device = m_Devices.at(name)->wbDevice();
 	const string &wbId = device.id();
 	m_Transport->unsubscribe(ControlCommandFilter(wbId));
 
 	if (!isForeignDevice(wbId)) {
-		CMqttMessages messages;
-		device.describe(messages);
-		for (const CMqttMessage &message : messages) {
-			if (message.retain && !keepTopics.count(message.topic))
-				m_Transport->publish(message.topic, "", true);
+		if (m_Groups.count(name)) {
+			if (!keepGroupValues)
+				m_RemovedGroupIds.insert(wbId);
+			m_CleaningDevices.insert(wbId);
+			if (!m_ReconcileGroups) {
+				// Replay again in case this group published controls after an
+				// earlier scan had already started.
+				m_Transport->subscribe(DeviceFilter(wbId));
+				m_SyncToken = sendSync();
+			}
+		}
+		else {
+			CMqttMessages messages;
+			device.describe(messages);
+			for (const CMqttMessage &message : messages) {
+				if (message.retain)
+					m_Transport->publish(message.topic, "", true);
+			}
 		}
 	}
 
@@ -712,6 +722,7 @@ void CBridge::refresh()
 	m_Refreshing = true;
 
 	cancelCleanup();
+	m_RemovedGroupIds.clear();
 	m_InventoryToken.clear();
 	m_ReconcileGroups = false;
 	m_AwaitingRouteValidation = false;
@@ -785,58 +796,68 @@ void CBridge::cancelCleanup()
 	m_SyncToken.clear();
 }
 
+// A retained value or control metadata can identify a control before its first report.
+static string RetainedControlOf(const string &topic, const string &id)
+{
+	const string prefix = "/devices/" + id + "/controls/";
+	if (topic.compare(0, prefix.size(), prefix) != 0)
+		return "";
+
+	const size_t suffix = topic.find('/', prefix.size());
+	if (suffix == string::npos)
+		return topic.substr(prefix.size());
+	if (topic.compare(suffix, string::npos, "/meta") == 0 || topic.compare(suffix, 6, "/meta/") == 0)
+		return topic.substr(prefix.size(), suffix - prefix.size());
+
+	return "";
+}
+
 void CBridge::finishCleanup()
 {
 	map<string, set<string>> keepTopics;
 	if (!m_Refreshing) {
+		set<string> updated;
+		for (const string &topic : m_CleanupTopics) {
+			const string id = WbDeviceOf(topic);
+			if (m_RemovedGroupIds.count(id) || isForeignDevice(id))
+				continue;
+
+			const auto device = m_DevicesByWbId.find(id);
+			if (device == m_DevicesByWbId.end() || !m_Groups.count(device->second->name()))
+				continue;
+
+			const string control = RetainedControlOf(topic, id);
+			if (control.empty())
+				continue;
+
+			if (!device->second->wbDevice().hasControl(control) && device->second->createControl(control))
+				updated.insert(id);
+			if (device->second->wbDevice().hasControl(control))
+				keepTopics[id].insert("/devices/" + id + "/controls/" + control);
+		}
+
 		for (const string &id : m_CleaningDevices) {
 			const auto device = m_DevicesByWbId.find(id);
-			if (device == m_DevicesByWbId.end())
+			if (device == m_DevicesByWbId.end() || isForeignDevice(id))
 				continue;
 
 			CMqttMessages messages;
 			device->second->wbDevice().describe(messages);
 			for (const CMqttMessage &message : messages)
 				keepTopics[id].insert(message.topic);
+			if (updated.count(id))
+				publish(messages);
 		}
 	}
 
 	for (const string &topic : m_CleanupTopics) {
 		const string id = WbDeviceOf(topic);
-		if (isForeignDevice(id))
-			continue;
-
-		if (!m_Refreshing) {
-			const auto device = m_DevicesByWbId.find(id);
-			if (device != m_DevicesByWbId.end()) {
-				if (keepTopics[id].count(topic))
-					continue;
-
-				const string controls = "/devices/" + id + "/controls/";
-				if (topic.compare(0, controls.size(), controls) == 0) {
-					const string path = topic.substr(controls.size());
-					const size_t suffix = path.find('/');
-					const string control = path.substr(0, suffix);
-					const bool hasControl = device->second->wbDevice().hasControl(control);
-					if (suffix == string::npos && hasControl)
-						continue;
-
-					// Read-only group controls are created after their first report.
-					const auto group = m_Groups.find(device->second->name());
-					if (group != m_Groups.end() && !hasControl &&
-						(suffix == string::npos || path.compare(suffix, string::npos, "/meta") == 0 ||
-							path.compare(suffix, 6, "/meta/") == 0)) {
-						const auto expose = group->second.exposes.find(control);
-						if (expose != group->second.exposes.end() && expose->second.isPublished() && !expose->second.isSettable())
-							continue;
-					}
-				}
-			}
-		}
-		m_Transport->publish(topic, "", true);
+		if (!isForeignDevice(id) && !keepTopics[id].count(topic))
+			m_Transport->publish(topic, "", true);
 	}
 
 	cancelCleanup();
+	m_RemovedGroupIds.clear();
 	if (!m_Refreshing)
 		return;
 

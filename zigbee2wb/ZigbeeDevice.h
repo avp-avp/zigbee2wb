@@ -31,6 +31,9 @@ public:
 	const string &name() const { return m_Name; }
 	CWbDevice &wbDevice() { return m_WbDevice; }
 
+	// Creates a control from its current expose, including before a state report.
+	bool createControl(const string &name);
+
 	// Applies a state payload published by zigbee2mqtt. nowMs is stored as the
 	// last seen time unless the payload carries its own "last_seen".
 	// Returns true when new controls appeared and the device has to be described again.
@@ -44,8 +47,6 @@ private:
 	const CControlRule *findRule(const string &control) const;
 	const CExpose *findExpose(const string &name) const;
 	bool isActionField(const string &name) const;
-	// Returns false when the device does not expose such a value.
-	bool createControl(const string &name);
 	string toWb(const string &control, const Json::Value &value) const;
 	Json::Value toZigbee(const string &control, const string &value) const;
 };

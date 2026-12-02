@@ -80,6 +80,7 @@ private:
 	struct CDriverInfo { string fromMeta, fromTopic; bool group = false; };
 	map<string, CDriverInfo> m_DriversOnBroker;
 	set<string> m_CleaningDevices;
+	set<string> m_RemovedGroupIds; // old values must not carry over to a replacement device
 	set<string> m_CleanupTopics;       // retained topics collected before the marker
 	bool m_Refreshing;
 	string m_SyncToken;
@@ -103,7 +104,7 @@ private:
 	void onBridgeDevices(const string &payload);
 	void onBridgeGroups(const string &payload);
 	void syncGroups();
-	void removeDevice(string name, const set<string> &keepTopics = {});
+	void removeDevice(string name, bool keepGroupValues = false);
 	bool isCatalogGroup(const string &name) const;
 	void onDeviceState(const string &device, const string &payload);
 	void onControlCommand(const string &wbDevice, const string &control, const string &payload, bool retained);
