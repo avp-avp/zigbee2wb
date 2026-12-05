@@ -12,8 +12,8 @@ const char *CWbDevice::DriverName()
 	return PACKAGE_NAME;
 }
 
-CWbDevice::CWbDevice(const string &id, const string &title)
-	:m_Id(id), m_Title(title), m_Driver(DriverName())
+CWbDevice::CWbDevice(const string &id, const string &title, bool isGroup)
+	:m_Id(id), m_Title(title), m_Driver(DriverName()), m_IsGroup(isGroup)
 {
 }
 
@@ -86,17 +86,24 @@ static Json::Value Title(const string &text)
 	return title;
 }
 
-void CWbDevice::describe(CMqttMessages &messages)
+void CWbDevice::describeDevice(CMqttMessages &messages) const
 {
 	string base = "/devices/" + m_Id;
 
 	Json::Value deviceMeta(Json::objectValue);
 	deviceMeta["driver"] = m_Driver;
 	deviceMeta["title"] = Title(m_Title);
+	if (m_IsGroup)
+		deviceMeta["zigbee_group"] = true;
 	messages.push_back(CMqttMessage(base + "/meta", ToJson(deviceMeta), true));
 	// Subtopics duplicate the JSON for software that follows the old conventions.
 	messages.push_back(CMqttMessage(base + "/meta/name", m_Title, true));
 	messages.push_back(CMqttMessage(base + "/meta/driver", m_Driver, true));
+}
+
+void CWbDevice::describe(CMqttMessages &messages)
+{
+	describeDevice(messages);
 
 	for_each(CControls, m_Controls, i) {
 		CWbControl &control = i->second;
@@ -113,7 +120,7 @@ void CWbDevice::describe(CMqttMessages &messages)
 		if (control.hasMax) meta["max"] = JsonNumber(control.max);
 		if (control.precision > 0) meta["precision"] = JsonNumber(control.precision);
 		for (const auto &option : control.enumValues)
-			meta["enum"][option.first] = Title(JsonString(option.second));
+			meta["enum"][option.first] = Title(option.second.title);
 
 		messages.push_back(CMqttMessage(topic + "/meta", ToJson(meta), true));
 		messages.push_back(CMqttMessage(topic + "/meta/type", type, true));

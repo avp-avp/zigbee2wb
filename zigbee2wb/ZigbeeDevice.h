@@ -23,12 +23,16 @@ public:
 
 	// name is the zigbee2mqtt friendly name; modelTemplate may be NULL.
 	// Controls for the values a device reports are not created here: each one
-	// appears when the value is reported for the first time.
+	// appears when the value is reported for the first time. Groups can expose
+	// writable controls immediately, even before Zigbee2MQTT reports state.
 	CZigbeeDevice(const string &name, const CExposeMap &exposes,
-		const CModelTemplate *modelTemplate, const string_vector &actionFields);
+		const CModelTemplate *modelTemplate, const string_vector &actionFields, bool isGroup = false);
 
 	const string &name() const { return m_Name; }
 	CWbDevice &wbDevice() { return m_WbDevice; }
+
+	// Creates a control from its current expose, including before a state report.
+	bool createControl(const string &name);
 
 	// Applies a state payload published by zigbee2mqtt. nowMs is stored as the
 	// last seen time unless the payload carries its own "last_seen".
@@ -43,8 +47,6 @@ private:
 	const CControlRule *findRule(const string &control) const;
 	const CExpose *findExpose(const string &name) const;
 	bool isActionField(const string &name) const;
-	// Returns false when the device does not expose such a value.
-	bool createControl(const string &name);
 	string toWb(const string &control, const Json::Value &value) const;
 	Json::Value toZigbee(const string &control, const string &value) const;
 };

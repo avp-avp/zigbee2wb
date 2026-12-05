@@ -19,6 +19,22 @@ creates the devices anew from what zigbee2mqtt reports. Devices of other drivers
 
 Controls reappear as the devices report their values, the same way as after a start.
 
+## Display names
+
+When a Zigbee2MQTT device or group has `homeassistant.name` configured, Wiren Board uses
+it as the display name. Otherwise it uses the Zigbee2MQTT friendly name. The friendly name
+also continues to identify the device in MQTT topics.
+
+## Zigbee groups
+
+Create and manage groups in Zigbee2MQTT. Each group appears as a device in Wiren Board.
+Supported group commands, such as switching and dimming, are discovered from member
+endpoints and can be used before the first state report. Commands go to the
+group's Zigbee2MQTT `/set` topic. Displayed values come from the group state
+published by Zigbee2MQTT. Groups with saved scenes also have a `scene_recall` dropdown.
+Selecting a scene sends its numeric ID to the group's `/set` topic. The `lastSeen`
+control is published for physical devices.
+
 ## How to run unit tests
 
 - make check
